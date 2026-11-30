@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Boxes, ChevronDown, ChevronUp, ChevronsUpDown, CloudOff, Info, ListFilter, Loader2, PackageCheck,
   Pencil, Radio, RefreshCw, Search, TrendingUp, X,
@@ -286,6 +286,9 @@ interface ApiPayload {
   tiendas?: Tiendas; meta: ApiMeta;
 }
 
+/** Stable empty list so a tab switch does not rebuild the filtered view every render. */
+const FILAS_VACIAS: ApiRow[] = [];
+
 function engineRowOf(r: ApiRow, exist: number, trans: number): ProductRow {
   return {
     cod: r.cod, desc: r.desc, prov: r.prov,
@@ -305,6 +308,13 @@ function engineRowOf(r: ApiRow, exist: number, trans: number): ProductRow {
 export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = {}) {
   const [payload, setPayload] = useState<ApiPayload | null>(null);
   const [bodega, setBodega] = useState<string>('General');
+  // The tab strip comes from the payload. Remember the last list so a rejected
+  // response (payload cleared) does not collapse every tab back to General.
+  const [bodegasConocidas, setBodegasConocidas] = useState<string[]>(['General']);
+  // Monotonic id of the load currently allowed to paint. A slower response
+  // for a tab the user already left must not overwrite the one on screen
+  // (Wilmer, 2026-11-30: San José showed General's exist. neta).
+  const cargaVigente = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -362,19 +372,40 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
   }, []);
 
   const load = useCallback(async (b: string, silent = false) => {
+    // Claim the screen before awaiting. Whichever call incremented last is the
+    // only one allowed to paint, clear the error, or drop the spinner. An
+    // earlier call — typically General, which also reads pendiente live and
+    // finishes after San José — returns into a no-op.
+    const id = ++cargaVigente.current;
+    const sigueVigente = () => id === cargaVigente.current;
     if (!silent) setLoading(true);
     try {
       const res = await fetch(`/api/compras/reabastecimiento?bodega=${encodeURIComponent(b)}`);
+      if (!sigueVigente()) return;
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
-      setPayload(await res.json());
+      const data = (await res.json()) as ApiPayload;
+      if (!sigueVigente()) return;
+      if (data.bodegas?.length) setBodegasConocidas(data.bodegas);
+      // The URL asked for `b`. A body that names another bodega is not usable,
+      // even when this call is still the latest one.
+      if (data.bodega !== b) {
+        setError(
+          `La descarga llegó para «${data.bodega || 'sin bodega'}» y esta pestaña pidió `
+          + `${etiquetaBodega(b)}. Esos números no se mostraron.`,
+        );
+        setPayload((prev) => (prev?.bodega === b ? prev : null));
+        return;
+      }
+      setPayload(data);
       setError(null);
     } catch (e) {
+      if (!sigueVigente()) return;
       setError(e instanceof Error ? e.message : 'Error cargando datos');
     } finally {
-      if (!silent) setLoading(false);
+      if (sigueVigente() && !silent) setLoading(false);
     }
   }, []);
 
@@ -524,22 +555,27 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
     }
   }, [bodega, load]);
 
+  // Rows may belong to the previous tab until its replacement arrives, or to a
+  // response we should have dropped. Neither is allowed to feed the numbers.
+  const filas = payload?.bodega === bodega ? payload.rows : FILAS_VACIAS;
+  const pestañaAjena = !loading && payload !== null && payload.bodega !== bodega;
+
   // Grupos de proveedores (2026-09-04) — solo los que tienen al menos una fila
   // visible en ESTA bodega, para no ensuciar el filtro con grupos vacíos acá.
   const gruposEnBodega = useMemo(() => {
     const idsPresentes = new Set(
-      (payload?.rows ?? []).map((r) => r.provGroupId).filter((id): id is string => id !== null),
+      filas.map((r) => r.provGroupId).filter((id): id is string => id !== null),
     );
     return (payload?.groups ?? []).filter((g) => idsPresentes.has(g.id));
-  }, [payload]);
+  }, [filas, payload]);
 
   // Nombres crudos SIN grupo — mismo cálculo que antes, menos los que ahora
   // están agrupados (esos se ven como su grupo, no por su nombre suelto).
   const provList = useMemo(
     () => [...new Set(
-      (payload?.rows ?? []).filter((r) => r.provGroupId === null).map((r) => r.prov).filter(Boolean),
+      filas.filter((r) => r.provGroupId === null).map((r) => r.prov).filter(Boolean),
     )].sort(),
-    [payload],
+    [filas],
   );
 
   /**
@@ -554,7 +590,7 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
   const trendThresholds = reglas?.trend ?? TREND_THRESHOLDS;
   const coberturaBounds = reglas?.cobertura ?? COBERTURA_DEFAULTS;
   const list = useMemo(() => vista(
-    payload?.rows ?? [],
+    filas,
     {
       texto: q,
       proveedor: prov,
@@ -567,7 +603,7 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
     },
     orden,
     dohBands,
-  ), [payload, q, prov, onlySug, onlyCrit, onlyAlza, onlyComprables, abcSel, rangos, orden, dohBands]);
+  ), [filas, q, prov, onlySug, onlyCrit, onlyAlza, onlyComprables, abcSel, rangos, orden, dohBands]);
 
   const onSort = useCallback((k: ClaveOrden) => {
     setOrden((actual) => siguienteOrden(actual, k));
@@ -606,11 +642,11 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
   // computeKpis/computeAlza/computeTopProveedores live in lib/compras/statusMetrics
   // so the "proof of status" snapshot route can compute the identical numbers
   // server-side — one function, two callers, never allowed to drift apart.
-  const alza = useMemo(() => computeAlza(payload?.rows ?? []), [payload]);
+  const alza = useMemo(() => computeAlza(filas), [filas]);
   const kpis = useMemo(() => computeKpis(list, dohBands), [list, dohBands]);
   const topProv = useMemo(
-    () => computeTopProveedores(payload?.rows ?? [], dohBands),
-    [payload, dohBands],
+    () => computeTopProveedores(filas, dohBands),
+    [filas, dohBands],
   );
 
   const sync = payload?.meta.lastSync ?? null;
@@ -623,7 +659,7 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
   // The sync counts every row after the first for a code, not the number of codes.
   const filasDuplicadas = skusDuplicados.reduce((n, g) => n + g.filas.length - 1, 0);
   const sinCodigo = sync?.counts?.productos_sin_codigo ?? [];
-  const noData = !loading && !error && (payload?.rows.length ?? 0) === 0;
+  const noData = !loading && !error && !pestañaAjena && filas.length === 0;
 
   /**
    * La fila, extraída para que la vista plana y la agrupada rendericen
@@ -843,7 +879,7 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
         </div>
         <div className="flex-1" />
         <div className="inline-flex rounded-lg bg-gray-100 p-1">
-          {ordenarBodegas(payload?.bodegas ?? ['General']).map((b) => (
+          {ordenarBodegas(payload?.bodegas?.length ? payload.bodegas : bodegasConocidas).map((b) => (
             <button
               key={b}
               onClick={() => setBodega(b)}
@@ -1070,7 +1106,7 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
                   orden,
                   coberturaDias: payload?.meta.coberturaDias ?? coberturaBounds.default_dias,
                   datosAl: sync?.counts?.data_horizon ?? payload?.meta.asOf ?? null,
-                  totalSinFiltros: payload?.rows.length ?? 0,
+                  totalSinFiltros: filas.length,
                   // Es el mismo número en toda la tabla (días transcurridos del
                   // mes), así que va al encabezado y no a una columna.
                   mtdDias: list.find((r) => r.mtdDias !== null)?.mtdDias ?? null,
@@ -1116,6 +1152,11 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
 
           {loading ? (
             <div className="p-10 text-center text-sm text-gray-500">Cargando datos en vivo…</div>
+          ) : pestañaAjena ? (
+            <div className="p-10 text-center text-sm text-gray-500">
+              Los números cargados son de <b>{etiquetaBodega(payload?.bodega ?? '')}</b> y esta pestaña es{' '}
+              <b>{etiquetaBodega(bodega)}</b>. No se muestran.
+            </div>
           ) : noData ? (
             <div className="p-10 text-center text-sm text-gray-500">
               <CloudOff size={22} className="mx-auto mb-2 text-gray-400" />
@@ -1123,8 +1164,8 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
             </div>
           ) : (
             <>
-            {bodega === 'Zacapa' && (payload?.rows.length ?? 0) > 0
-              && payload!.rows.every((r) => !r.referencias?.some((ref) => ref.bodega === BODEGA_ZONA_11 && ref.dato)) ? (
+            {bodega === 'Zacapa' && filas.length > 0
+              && filas.every((r) => !r.referencias?.some((ref) => ref.bodega === BODEGA_ZONA_11 && ref.dato)) ? (
               <div className="mx-3 mb-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
                 Zona 11 entra con la próxima sincronización con Odoo. Hasta entonces estas columnas quedan en —.
               </div>
@@ -1299,7 +1340,7 @@ export function VivoClient({ soloLectura = false }: { soloLectura?: boolean } = 
           etiqueta={BODEGA_LABEL[bodega] ?? bodega}
           fila={porque.fila}
           coberturaDias={payload?.meta.coberturaDias}
-          abcFilas={(payload?.rows ?? []).map((r) => ({ cod: r.cod, p3: r.p3 }))}
+          abcFilas={filas.map((r) => ({ cod: r.cod, p3: r.p3 }))}
           factores={{
             weekdays: engineFactors.weekdays,
             t_divisor: engineFactors.t_divisor,

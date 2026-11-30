@@ -45,13 +45,24 @@ const rows = [
   row({ productId: 2, cod: 'B2', desc: 'Sin fila en San José', doh: 5, sug: 3, origen: null }),
 ];
 
-function mockPayload(bodega: string, bodegaOrigen: string | null) {
-  global.fetch = jest.fn().mockResolvedValue({
-    ok: true,
-    json: async () => ({
-      bodega, bodegas: ['General', 'San Jose VN', 'Zacapa', 'Petén'], rows,
-      meta: { count: rows.length, asOf: null, month: '2026-09', coberturaDias: 15, lastSync: null, bodegaOrigen },
-    }),
+function mockPayload() {
+  global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const bodega = new URL(raw, 'http://localhost').searchParams.get('bodega') ?? 'General';
+    return {
+      ok: true,
+      json: async () => ({
+        bodega,
+        bodegas: ['General', 'San Jose VN', 'Zacapa', 'Petén'],
+        rows,
+        meta: {
+          count: rows.length, asOf: null, month: '2026-09',
+          coberturaDias: bodega === 'General' ? 30 : 15,
+          lastSync: null,
+          bodegaOrigen: bodega === 'Zacapa' ? 'San Jose VN' : null,
+        },
+      }),
+    };
   }) as unknown as typeof fetch;
 }
 
@@ -66,7 +77,7 @@ async function abrirZacapa() {
 }
 
 it('en Zacapa aparecen «Exist. San José» y «DOH San José», con la venta debajo y — sin fila allá', async () => {
-  mockPayload('Zacapa', 'San Jose VN');
+  mockPayload();
   await abrirZacapa();
 
   expect(screen.getByText('DOH San José')).toBeInTheDocument();
@@ -81,7 +92,7 @@ it('en Zacapa aparecen «Exist. San José» y «DOH San José», con la venta de
 });
 
 it('ordenar por «DOH San José» pone primero lo que un traslado cubriría, y sin origen al final', async () => {
-  mockPayload('Zacapa', 'San Jose VN');
+  mockPayload();
   const user = await abrirZacapa();
 
   // Por defecto B2 (doh 5) va después de A1 (doh 1); al ordenar asc por
@@ -93,7 +104,7 @@ it('ordenar por «DOH San José» pone primero lo que un traslado cubriría, y s
 });
 
 it('en General no hay columnas de origen', async () => {
-  mockPayload('General', null);
+  mockPayload();
   render(<VivoClient />);
   await waitFor(() => expect(screen.getByText('A1')).toBeInTheDocument());
   expect(screen.queryByText(/^Exist\. San José$/)).not.toBeInTheDocument();
