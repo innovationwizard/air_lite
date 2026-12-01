@@ -1,0 +1,11 @@
+---
+description: Do not run the local test suite or a local dev server
+alwaysApply: true
+---
+
+# No local tests, no local server
+
+- Do not run local tests. That includes `npm test`, `jest`, `pytest`, `tsc`, `next lint`, and any other command whose purpose is to execute the project's tests or typecheck.
+- Do not run a local server. That includes `next dev`, `next start`, `npm run dev`, and any other command that boots the app on a local port.
+
+Read the code and the changelogs instead. If a change needs proof, say what was not executed.
