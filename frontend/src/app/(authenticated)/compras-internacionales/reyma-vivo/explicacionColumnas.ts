@@ -122,8 +122,8 @@ export const EXPLICACIONES = {
       cuenta: 'El producto que va a la bodega del cliente y se registra como orden hija de Zona 11.',
     },
     {
-      nombre: 'Dónde no entra',
-      cuenta: 'No se suma a Tránsito y no descuenta la orden global. Tiene sus propias órdenes.',
+      nombre: 'Orden global',
+      cuenta: 'Estas cajas no se suman a Tránsito. Sí entran al facturado del mes y descuentan la orden global.',
     },
   ]),
 
@@ -325,7 +325,44 @@ export const EXPLICACIONES = {
   'cumpl.fill': calculo('Fill', 'Facturado ÷ Pedido.', [
     { nombre: 'Pedido', cuenta: 'El denominador. Si es cero, el fill es cero.' },
     { nombre: 'Facturado', cuenta: 'El numerador. Puede pasar del pedido: el porcentaje entonces pasa de 100.' },
-    { nombre: 'La barra', cuenta: 'Se detiene en 100%. El porcentaje escrito al lado es la división real.' },
+    {
+      nombre: 'La barra',
+      cuenta: 'Hasta 100% se llena en proporción y al llegar queda verde. Pasado 100% la barra queda llena, deja el verde, y un segundo tramo muestra el exceso. El porcentaje escrito es la división real.',
+    },
+  ]),
+  'cumpl.m3Pedido': calculo('Pedido m³', 'Cajas del pedido × cubicaje.', [
+    { nombre: 'Cajas', cuenta: 'Las de la línea en la orden global.' },
+    {
+      nombre: 'Cubicaje',
+      cuenta: 'Metros cúbicos por caja del modelo. Si el código no tiene cubicaje, esta columna vale cero y el código se lista arriba.',
+    },
+  ]),
+  'cumpl.m3Facturado': calculo('Facturado m³', 'Cajas facturadas × cubicaje.', [
+    {
+      nombre: 'Cajas',
+      cuenta: 'El facturado de la línea. Incluye la entrega directa y el PDF que Odoo todavía no tiene.',
+    },
+    { nombre: 'Cubicaje', cuenta: 'El mismo cubicaje del pedido. Sin cubicaje, vale cero.' },
+  ]),
+  'cumpl.catM3Pedido': calculo('Pedido m³', 'Suma del pedido en m³ de los productos de esa categoría.', [
+    { nombre: 'Cada producto', cuenta: 'Cajas de su línea en la orden global × cubicaje.' },
+  ]),
+  'cumpl.catM3Facturado': calculo('Facturado m³', 'Suma del facturado en m³ de los productos de esa categoría.', [
+    { nombre: 'Cada producto', cuenta: 'Cajas facturadas de su línea × cubicaje.' },
+  ]),
+  'mrp.poPct': calculo('% PO', 'Facturado ÷ cajas de la línea en la orden global.', [
+    {
+      nombre: 'Facturado',
+      cuenta: 'Toda factura del mes: Odoo, el PDF que Odoo todavía no tiene, y la entrega directa. Una nota de crédito resta.',
+    },
+    {
+      nombre: 'Pedido',
+      cuenta: 'Las cajas de esa línea. Si el código no está en la orden, la celda dice «sin PO».',
+    },
+    {
+      nombre: 'Sobre 100%',
+      cuenta: 'La barra se llena y un tramo adicional muestra el exceso. El porcentaje escrito es la división real.',
+    },
   ]),
   'cumpl.pedido': dato(
     'Pedido',
@@ -333,15 +370,15 @@ export const EXPLICACIONES = {
   ),
   'cumpl.facturado': calculo(
     'Facturado',
-    'Facturas de proveedor en Odoo del mes + facturas PDF del mes que Odoo todavía no tiene. Las notas de crédito restan.',
+    'Facturas de proveedor en Odoo del mes + facturas PDF del mes que Odoo todavía no tiene. Las notas de crédito restan. La entrega directa cuenta igual.',
     [
       {
         nombre: 'Odoo',
-        cuenta: 'Las facturas del mes suman. Una nota de crédito resta. Una factura de entrega directa no entra: descuenta su orden hija, no la orden global.',
+        cuenta: 'Las facturas del mes suman, incluida la entrega directa. Una nota de crédito resta.',
       },
       {
         nombre: 'PDF',
-        cuenta: 'Suma cuando esa factura todavía no está enlazada a una bill de Odoo del mismo mes. Si ya está enlazada, cuenta la de Odoo y el PDF no se vuelve a sumar. La marca PDF dice cuántas cajas vienen sólo del PDF.',
+        cuenta: 'Suma cuando esa factura todavía no está enlazada a una bill de Odoo del mismo mes, sea entrega directa o no. Si ya está enlazada, cuenta la de Odoo y el PDF no se vuelve a sumar. La marca PDF dice cuántas cajas vienen sólo del PDF.',
       },
     ],
   ),

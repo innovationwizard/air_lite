@@ -1,4 +1,4 @@
-import { computePdfTransito, computeSaldos, mergeFacturado } from '../saldos';
+import { computePdfTransito, computeSaldos, conVolumen, mergeFacturado } from '../saldos';
 import type { FacturaLinea, FacturaPdfLinea, OrdenGlobal } from '../types';
 
 const og: OrdenGlobal = {
@@ -96,12 +96,28 @@ describe('computeSaldos', () => {
     expect(res.fueraDePedido).toEqual([{ codigo: '77209999', odoo: 0, pdf: 42, total: 42 }]);
   });
 
-  it('entregas directas never discount the orden global — excluded and surfaced', () => {
+  it('entregas directas count toward the orden global', () => {
     const directa = { ...pdf('F171905', '77201046', 319), destino: 'entrega-directa' };
     const res = computeSaldos(og, [], [pdf('F171849', '77201046', 666), directa]);
     const vt10 = res.rows.find((r) => r.codigo === '77201046')!;
-    expect(vt10.facturado).toBe(666); // the 319 directas do NOT count
-    expect(res.directasExcluidas).toEqual({ facturas: ['F171905'], cajas: 319 });
+    expect(vt10.facturado).toBe(985);
+    expect(vt10.fill).toBeCloseTo(985 / 9603);
+  });
+
+  it('una entrega directa de un código fuera de la PO queda en fuera de pedido', () => {
+    const directa = { ...pdf('F171905', '77209999', 319), destino: 'entrega-directa' };
+    const res = computeSaldos(og, [], [directa]);
+    expect(res.fueraDePedido).toEqual([{ codigo: '77209999', odoo: 0, pdf: 319, total: 319 }]);
+    expect(res.totales.facturado).toBe(0);
+  });
+
+  it('fill passes 100% when invoices exceed the line', () => {
+    const res = computeSaldos(og, [odoo('B1', '77201000', 1400)], []);
+    const row = res.rows.find((r) => r.codigo === '77201000')!;
+    expect(row.facturado).toBe(1400);
+    expect(row.saldo).toBe(1222 - 1400);
+    expect(row.fill).toBeCloseTo(1400 / 1222);
+    expect(res.totales.fill).toBeGreaterThan(0);
   });
 
   it('computePdfTransito: the CS1XN case — facturado in PDF, partially received', () => {
@@ -157,11 +173,43 @@ describe('computeSaldos', () => {
     expect(t.get('77201046')).toBeUndefined(); // 2120 − 817 − 1303 = 0 → nothing extra
   });
 
-  it('Odoo bills whose referencia mentions Z11 are treated as directas', () => {
+  it('an Odoo bill whose referencia mentions Z11 still counts', () => {
     const res = computeSaldos(og,
       [odoo('B1', '77201046', 100, { referencia: 'PO-PZ11-0484 ENTREGA DIRECTA' }),
        odoo('B2', '77201046', 50)],
       []);
-    expect(res.rows.find((r) => r.codigo === '77201046')!.facturado).toBe(50);
+    expect(res.rows.find((r) => r.codigo === '77201046')!.facturado).toBe(150);
+  });
+});
+
+describe('conVolumen', () => {
+  it('multiplies each PO line by its cubicaje', () => {
+    const saldos = computeSaldos(og, [odoo('B1', '77201019', 200)], []);
+    const vol = conVolumen(saldos, new Map([
+      ['77201046', 0.15],
+      ['77201019', 0.05],
+      ['77201000', 0.2],
+    ]));
+    const vp = vol.rows.find((r) => r.codigo === '77201019')!;
+    expect(vp.m3Pedido).toBeCloseTo(1173 * 0.05);
+    expect(vp.m3Facturado).toBeCloseTo(200 * 0.05);
+    expect(vol.totales.m3Pedido).toBeCloseTo(9603 * 0.15 + 1173 * 0.05 + 1222 * 0.2);
+    expect(vol.totales.m3Facturado).toBeCloseTo(200 * 0.05);
+    expect(vol.totales.sinCubicaje).toEqual([]);
+  });
+
+  it('a missing or non-positive cubicaje contributes zero and is listed', () => {
+    const saldos = computeSaldos(og, [odoo('B1', '77201019', 10)], []);
+    const vol = conVolumen(saldos, new Map([['77201019', 0]]));
+    expect(vol.rows.find((r) => r.codigo === '77201046')!.m3Pedido).toBe(0);
+    expect(vol.rows.find((r) => r.codigo === '77201019')!.m3Facturado).toBe(0);
+    expect(vol.totales.sinCubicaje).toEqual(['77201046', '77201019', '77201000']);
+  });
+
+  it('a line with no boxes and no cube is not reported', () => {
+    const vacia: OrdenGlobal = { ...og, lineas: [{ codigo: '77201000', cajas: 0, recibidas: 0, precioUnit: 1 }] };
+    const vol = conVolumen(computeSaldos(vacia, [], []), new Map());
+    expect(vol.totales.sinCubicaje).toEqual([]);
+    expect(vol.totales.m3Pedido).toBe(0);
   });
 });

@@ -48,13 +48,22 @@ export interface SaldosResult {
   fueraDePedido: FacturadoPorCodigo[];
   /** PDF facturas superseded by an Odoo bill (dedupe hits). */
   supersededPdf: string[];
-  /**
-   * Entregas directas excluded from the global-order count: they belong to
-   * their own child POs (PO-PZ11-*, Alexis' Z11 mechanic) and must NOT
-   * discount the orden global. Excluded ≠ dropped — surfaced here.
-   */
-  directasExcluidas: { facturas: string[]; cajas: number };
   totales: { pedido: number; facturado: number; recibidas: number; fill: number };
+}
+
+export interface VolumenRow extends SaldoRow {
+  m3Pedido: number;
+  m3Facturado: number;
+}
+
+export interface VolumenSaldos {
+  rows: VolumenRow[];
+  totales: {
+    m3Pedido: number;
+    m3Facturado: number;
+    /** PO lines with boxes and no usable cubicaje. Their m³ is zero. */
+    sinCubicaje: string[];
+  };
 }
 
 /** month key 'YYYY-MM' of an ISO date string; null-safe. */
@@ -190,24 +199,10 @@ export function computeSaldos(
   enlaces: EnlaceAplicado[] = [],
 ): SaldosResult {
   const mes = ordenGlobal.mes.slice(0, 7);
-  // Entregas directas discount their PZ11 child POs, never the orden global.
-  // PDF source carries destino explicitly. Odoo bills: excluded when the
-  // referencia mentions Z11 (content-based; monthly bills say e.g. 'ORDEN DE
-  // JULIO 2026' — no Z11 bill observed yet, so this is a conservative filter
-  // that excludes nothing until one appears).
-  const esDirectaOdoo = (f: FacturaLinea) => /Z11/i.test(f.referencia ?? '');
-  const directasPdf = pdfFacturas.filter((f) => f.destino === 'entrega-directa');
-  const { porCodigo, supersededPdf } = mergeFacturado(
-    odooFacturas.filter((f) => !esDirectaOdoo(f)),
-    pdfFacturas.filter((f) => f.destino !== 'entrega-directa'),
-    mes,
-    enlaces,
-  );
-  const directasMes = directasPdf.filter((f) => f.fecha.slice(0, 7) === mes);
-  const directasExcluidas = {
-    facturas: [...new Set(directasMes.map((f) => f.factura))].sort(),
-    cajas: directasMes.reduce((a, f) => a + f.cantidad, 0),
-  };
+  // Every invoice of the month eats the global PO, including an entrega
+  // directa and a bill whose referencia names Zona 11. A code that is not on
+  // the PO still lands in fueraDePedido rather than in the percentage.
+  const { porCodigo, supersededPdf } = mergeFacturado(odooFacturas, pdfFacturas, mes, enlaces);
 
   const rows: SaldoRow[] = ordenGlobal.lineas.map((l) => {
     const fac = porCodigo.get(l.codigo);
@@ -234,7 +229,32 @@ export function computeSaldos(
     rows,
     fueraDePedido,
     supersededPdf,
-    directasExcluidas,
     totales: { pedido, facturado, recibidas, fill: pedido > 0 ? facturado / pedido : 0 },
+  };
+}
+
+/**
+ * Cubicaje sits on the modelo, not on the PO line. A missing or non-positive
+ * cubicaje contributes zero m³ and is listed, so a blank cube is visible.
+ */
+export function conVolumen(
+  saldos: SaldosResult,
+  cubByCod: ReadonlyMap<string, number>,
+): VolumenSaldos {
+  const sinCubicaje: string[] = [];
+  const rows: VolumenRow[] = saldos.rows.map((r) => {
+    const cub = cubByCod.get(r.codigo);
+    const usable = cub != null && Number.isFinite(cub) && cub > 0;
+    if (!usable && (r.pedido !== 0 || r.facturado !== 0)) sinCubicaje.push(r.codigo);
+    const c = usable ? cub : 0;
+    return { ...r, m3Pedido: r.pedido * c, m3Facturado: r.facturado * c };
+  });
+  return {
+    rows,
+    totales: {
+      m3Pedido: rows.reduce((a, r) => a + r.m3Pedido, 0),
+      m3Facturado: rows.reduce((a, r) => a + r.m3Facturado, 0),
+      sinCubicaje,
+    },
   };
 }

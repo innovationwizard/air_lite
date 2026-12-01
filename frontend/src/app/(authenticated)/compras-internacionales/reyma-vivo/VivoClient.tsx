@@ -20,7 +20,7 @@ import {
   type PlanFurgon,
 } from './planificacion';
 import type { EnlaceFactura, ReymaVivoPayload, VivoRow } from './types';
-import { computeSaldos } from './saldos';
+import { computeSaldos, conVolumen, type VolumenRow } from './saldos';
 import { conciliar, type Enlace, type Excepcion } from './conciliacion';
 import { diasHabilesDe, resolverEta } from './eta';
 import { ColumnaProvider, ThCol } from './ColumnaModal';
@@ -81,6 +81,158 @@ function capacidadUsable(n: number | null | undefined): n is number {
 }
 function m3(n: number): string {
   return fmt(n, 2);
+}
+
+/** Hasta 100% la barra se llena y al llegar queda verde. Pasado 100% queda llena, en rojo, con un tramo extra. */
+function BarraFill({ fill }: { fill: number }) {
+  const sobre = fill > 1;
+  const color = sobre
+    ? 'bg-red-600'
+    : fill >= 1
+      ? 'bg-emerald-500'
+      : fill >= 0.8
+        ? 'bg-blue-500'
+        : 'bg-amber-500';
+  const exceso = sobre ? Math.min(fill - 1, 1) : 0;
+  const puntos = ((fill - 1) * 100).toLocaleString('es-GT', { maximumFractionDigits: 1 });
+  return (
+    <div className="flex items-center gap-2">
+      <div className="flex items-center gap-0.5">
+        <div className="h-2 w-24 overflow-hidden rounded bg-slate-200">
+          <div className={`h-full ${color}`} style={{ width: `${Math.min(100, fill * 100)}%` }} />
+        </div>
+        {sobre && (
+          <div
+            className="h-2 rounded bg-red-600"
+            style={{ width: `${Math.max(4, exceso * 96)}px` }}
+            title={`Exceso de ${puntos} puntos sobre el pedido`}
+          />
+        )}
+      </div>
+      <span className={`tabular-nums ${sobre ? 'font-semibold text-red-600' : ''}`}>
+        {(fill * 100).toLocaleString('es-GT', { maximumFractionDigits: 1 })}%
+      </span>
+    </div>
+  );
+}
+
+function mensajeSinPo(payload: ReymaVivoPayload): string {
+  const pedido = payload.ultimoPedido;
+  const lineas = (pedido?.payload as { lineas?: unknown[] } | undefined)?.lineas ?? [];
+  if (lineas.length > 0) {
+    return 'Hay un pedido mensual guardado en la app pero ninguna PO global registrada — registra la PO del mes '
+      + '(POST orden-global o pedirle a Jorge) para ver saldos y fill rate contra la orden real de Odoo.';
+  }
+  return 'Sin PO global registrada para el mes — cuando Alexis registre "la orden de agosto es PO-…", la '
+    + 'siguiente sincronización trae sus líneas y aquí aparecen los saldos y el fill rate en vivo.';
+}
+
+/**
+ * N14 — el motor corre con las decisiones ya persistidas. El número no depende
+ * de que alguien apriete «Ejecutar conciliación»: si el dedupe esperara una fila
+ * escrita, una carga nueva volvería a contar dos veces.
+ */
+function useOrdenSaldos(payload: ReymaVivoPayload) {
+  return useMemo(() => {
+    const og = payload.ordenGlobal;
+    if (!og || og.lineas.length === 0) return null;
+    const mes = og.mes.slice(0, 7);
+    const conciliacion = conciliar(
+      payload.facturas,
+      payload.facturasPdf,
+      mes,
+      payload.enlacesFactura.map((e) => ({
+        folioFiscal: e.folioFiscal,
+        odooFactura: e.odooFactura,
+        estado: e.estado,
+        tier: e.tier,
+        regla: e.regla,
+        autor: e.autor,
+        fecha: e.fecha,
+      })),
+    );
+    const saldos = computeSaldos(
+      og,
+      payload.facturas,
+      payload.facturasPdf,
+      conciliacion.enlaces.map((e) => ({ factura: e.factura, odooFactura: e.odooFactura })),
+    );
+    const volumen = conVolumen(saldos, new Map(payload.rows.map((r) => [r.cod, r.cub])));
+    return {
+      og,
+      mes,
+      conciliacion,
+      saldos,
+      volumen,
+      porCodigo: new Map(volumen.rows.map((r) => [r.codigo, r])),
+    };
+  }, [payload]);
+}
+
+function NotaSinCubicaje({ codigos }: { codigos: string[] }) {
+  if (codigos.length === 0) return null;
+  return (
+    <div className="mt-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+      Sin cubicaje, el m³ de estos códigos cuenta cero: {codigos.join(', ')}.
+    </div>
+  );
+}
+
+function TiraPo({
+  payload,
+  orden,
+}: {
+  payload: ReymaVivoPayload;
+  orden: ReturnType<typeof useOrdenSaldos>;
+}) {
+  if (!orden) {
+    return (
+      <div className="mb-4 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+        {mensajeSinPo(payload)}
+      </div>
+    );
+  }
+  const { saldos, volumen, og, mes } = orden;
+  const saldo = saldos.totales.pedido - saldos.totales.facturado;
+  const cards: Array<{ l: string; v: string; rojo?: boolean }> = [
+    { l: 'Pedido (cajas)', v: fmt(saldos.totales.pedido) },
+    { l: 'Facturado (cajas)', v: fmt(saldos.totales.facturado) },
+    { l: 'Recibidas (cajas)', v: fmt(saldos.totales.recibidas) },
+    { l: 'Saldo (cajas)', v: fmt(saldo), rojo: saldo < 0 },
+    { l: 'Pedido (m³)', v: `${m3(volumen.totales.m3Pedido)} m³` },
+    { l: 'Facturado (m³)', v: `${m3(volumen.totales.m3Facturado)} m³` },
+  ];
+  return (
+    <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4">
+      <h3 className="mb-2 text-sm font-semibold text-slate-700">
+        Orden global {og.poName} ({mes}) · cuánto se han comido las facturas
+      </h3>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-7">
+        {cards.map((k) => (
+          <div key={k.l} className="rounded-lg border border-slate-200 px-3 py-2">
+            <div className="text-[11px] text-slate-500">{k.l}</div>
+            <div className={`text-lg font-bold tabular-nums ${k.rojo ? 'text-red-600' : 'text-slate-800'}`}>{k.v}</div>
+          </div>
+        ))}
+        <div className="rounded-lg border border-slate-200 px-3 py-2">
+          <div className="text-[11px] text-slate-500">Fill rate global</div>
+          <div className="mt-1"><BarraFill fill={saldos.totales.fill} /></div>
+        </div>
+      </div>
+      <NotaSinCubicaje codigos={volumen.totales.sinCubicaje} />
+    </div>
+  );
+}
+
+function CeldaPo({ codigo, porCodigo }: { codigo: string; porCodigo: Map<string, VolumenRow> | null }) {
+  if (!porCodigo) return <td className={TD}>sin PO</td>;
+  const row = porCodigo.get(codigo);
+  if (!row) return <td className={TD}>sin PO</td>;
+  return (
+    <td className={TD}>
+      <BarraFill fill={row.fill} />
+    </td>
+  );
 }
 
 function prioridadChip(o: string) {
@@ -601,6 +753,7 @@ function TabMrp({
 }) {
   const [bodega, setBodega] = useState<'SJ' | 'ZAC' | 'PET' | 'Z11'>('SJ');
   const [objetivo, setObjetivo] = useState(OBJETIVO_SEMANAS_REGIONAL_DEFAULT);
+  const orden = useOrdenSaldos(payload);
   const regional = useMemo(
     () =>
       bodega === 'SJ'
@@ -642,6 +795,11 @@ function TabMrp({
           </>
         )}
       </div>
+      {bodega !== 'SJ' && !orden && (
+        <div className="mb-4 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+          {mensajeSinPo(payload)}
+        </div>
+      )}
       {regional && (
         <div className="bg-white rounded-lg border border-slate-200 p-4">
           <div className="mb-2 flex flex-wrap gap-2 text-[11px]">
@@ -673,6 +831,7 @@ function TabMrp({
                   <ThCol id="regional.pedido" align="right">Pedido</ThCol>
                   <ThCol id="regional.nivel" align="right">Nivel (sem)</ThCol>
                   <ThCol id="regional.m3" align="right">m³</ThCol>
+                  <ThCol id="mrp.poPct">% PO</ThCol>
                 </tr>
               </thead>
               <tbody>
@@ -694,6 +853,7 @@ function TabMrp({
                       {r.nivel === 999 ? '—' : r.nivel.toLocaleString('es-GT', { maximumFractionDigits: 2 })}
                     </td>
                     <td className={TDR}>{m3(r.m3)}</td>
+                    <CeldaPo codigo={r.cod} porCodigo={orden?.porCodigo ?? null} />
                   </tr>
                 ))}
               </tbody>
@@ -703,6 +863,7 @@ function TabMrp({
       )}
       {bodega === 'SJ' && (
       <>
+      <TiraPo payload={payload} orden={orden} />
       <PlanPanel payload={payload} mrpSorted={mrpSorted} flash={flash} onSaved={onSaved} soloLectura={soloLectura} />
       <div className="bg-white rounded-lg border border-slate-200 p-4">
       <div className="mb-2 text-[11px] text-slate-500">
@@ -727,6 +888,7 @@ function TabMrp({
               <ThCol id="mrp.prioridad">Prioridad</ThCol>
               <ThCol id="mrp.cajas" align="right">Cajas a Desp.</ThCol>
               <ThCol id="mrp.vol" align="right">Vol. m³</ThCol>
+              <ThCol id="mrp.poPct">% PO</ThCol>
             </tr>
           </thead>
           <tbody>
@@ -751,6 +913,7 @@ function TabMrp({
                 <td className={TD}>{prioridadChip(d.o)}</td>
                 <td className={TDR}>{d.w === null ? '' : qty(d.w)}</td>
                 <td className={TDR}>{d.x === null ? '' : m3(d.x)}</td>
+                <CeldaPo codigo={d.cod} porCodigo={orden?.porCodigo ?? null} />
               </tr>
             ))}
           </tbody>
@@ -985,44 +1148,11 @@ function PanelConciliacion({
 }
 
 function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; soloLectura: boolean }) {
-  const og = payload.ordenGlobal;
-  const pedido = payload.ultimoPedido;
+  const orden = useOrdenSaldos(payload);
   const rowsByCod = useMemo(() => new Map(payload.rows.map((r) => [r.cod, r])), [payload.rows]);
-
-  // Preferred baseline: the real Odoo PO (C7, unblocked 2026-08-12 by PO-P-3003).
-  // N14 — el motor puro corre acá con las DECISIONES HUMANAS ya persistidas
-  // (confirmaciones y rechazos de reyma_factura_match) como entrada. Su salida
-  // es el conjunto efectivo de enlaces.
-  //
-  // Deliberado: el número NO depende de que alguien haya apretado el botón. La
-  // persistencia es rastro auditable y canal de override — no la condición para
-  // que el fill rate esté bien. Si el dedupe dependiera de una fila escrita,
-  // una carga nueva sin conciliar volvería a mostrar el doble conteo de N14.
-  const conciliacion = useMemo(() => {
-    if (!og) return null;
-    return conciliar(
-      payload.facturas, payload.facturasPdf, og.mes.slice(0, 7),
-      payload.enlacesFactura.map((e) => ({
-        folioFiscal: e.folioFiscal, odooFactura: e.odooFactura, estado: e.estado,
-        tier: e.tier, regla: e.regla, autor: e.autor, fecha: e.fecha,
-      })),
-    );
-  }, [og, payload.facturas, payload.facturasPdf, payload.enlacesFactura]);
-  const enlacesAplicados = useMemo(
-    () => (conciliacion?.enlaces ?? []).map((e) => ({
-      factura: e.factura, odooFactura: e.odooFactura,
-    })),
-    [conciliacion],
-  );
-  const saldos = useMemo(
-    () => (og && og.lineas.length
-      ? computeSaldos(og, payload.facturas, payload.facturasPdf, enlacesAplicados)
-      : null),
-    [og, payload.facturas, payload.facturasPdf, enlacesAplicados],
-  );
   const datos = useMemo(() => {
-    if (!saldos || !og) return null;
-    const porProducto = saldos.rows.map((r) => ({
+    if (!orden) return null;
+    const porProducto = orden.volumen.rows.map((r) => ({
       ...r,
       desc: rowsByCod.get(r.codigo)?.desc || rowsByCod.get(r.codigo)?.prodReyma
         || (r.codigo.startsWith('odoo:') ? '(producto fuera del alcance Reyma)' : ''),
@@ -1033,58 +1163,32 @@ function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; 
       const ps = porProducto.filter((p) => p.cat === cat);
       const ped = ps.reduce((a, p) => a + p.pedido, 0);
       const fac = ps.reduce((a, p) => a + p.facturado, 0);
-      return { cat, pedido: ped, facturado: fac, fill: ped > 0 ? fac / ped : 0 };
+      const m3Pedido = ps.reduce((a, p) => a + p.m3Pedido, 0);
+      const m3Facturado = ps.reduce((a, p) => a + p.m3Facturado, 0);
+      return { cat, pedido: ped, facturado: fac, m3Pedido, m3Facturado, fill: ped > 0 ? fac / ped : 0 };
     });
     const pdfTotal = porProducto.reduce((a, p) => a + p.fuentePdf, 0);
-    return { mes: og.mes.slice(0, 7), porProducto, porCategoria, pdfTotal };
-  }, [saldos, og, rowsByCod]);
+    return { porProducto, porCategoria, pdfTotal };
+  }, [orden, rowsByCod]);
 
-  // Fallback (legacy, pre-orden-global): app-saved pedido mensual vs Odoo bills.
-  const datosPedidoApp = useMemo(() => {
-    if (og?.lineas.length || !pedido) return null;
-    const lineas = (pedido.payload as { lineas?: Array<{ codigo: string; cajas: number }> })?.lineas ?? [];
-    if (!lineas.length) return null;
-    const mes = pedido.mes.slice(0, 7);
-    const facturado = new Map<string, number>();
-    for (const f of payload.facturas) {
-      if (!f.fecha || !f.fecha.startsWith(mes)) continue;
-      const sign = f.tipo === 'nota_credito' ? -1 : 1;
-      facturado.set(f.codigo, (facturado.get(f.codigo) ?? 0) + sign * f.cantidad);
-    }
-    return { mes, lineas, facturado };
-  }, [og, pedido, payload.facturas]);
-
-  if (!datos || !saldos || !og) {
+  if (!orden || !datos) {
     return (
       <div className="bg-white rounded-lg border border-slate-200 p-4 text-sm text-slate-600">
-        {datosPedidoApp
-          ? 'Hay un pedido mensual guardado en la app pero ninguna PO global registrada — registra la PO del mes '
-            + '(POST orden-global o pedirle a Jorge) para ver saldos y fill rate contra la orden real de Odoo.'
-          : 'Sin PO global registrada para el mes — cuando Alexis registre "la orden de agosto es PO-…", la '
-            + 'siguiente sincronización trae sus líneas y aquí aparecen los saldos y el fill rate en vivo.'}
+        {mensajeSinPo(payload)}
       </div>
     );
   }
-  const barra = (fill: number) => (
-    <div className="flex items-center gap-2">
-      <div className="h-2 w-24 overflow-hidden rounded bg-slate-200">
-        <div
-          className={`h-full ${fill >= 1 ? 'bg-emerald-500' : fill >= 0.8 ? 'bg-blue-500' : 'bg-amber-500'}`}
-          style={{ width: `${Math.min(100, fill * 100)}%` }}
-        />
-      </div>
-      <span className="tabular-nums">{(fill * 100).toLocaleString('es-GT', { maximumFractionDigits: 1 })}%</span>
-    </div>
-  );
+  const { og, saldos, volumen, conciliacion } = orden;
+  const saldoCajas = saldos.totales.pedido - saldos.totales.facturado;
   return (
     <div className="bg-white rounded-lg border border-slate-200 p-4">
       <h3 className="text-sm font-semibold text-slate-700 mb-1">
-        Saldos y fill rate — orden global {og.poName} ({datos.mes}) · registrada por {og.autor}
+        Saldos y fill rate — orden global {og.poName} ({orden.mes}) · registrada por {og.autor}
       </h3>
       <div className="mb-3 text-[11px] text-slate-500">
-        Pedido = líneas de {og.poName} en Odoo (sincronizadas). Facturado = facturas de proveedor en Odoo{' '}
-        <b>+ facturas PDF del correo</b> (fuente adelantada — contabilidad tarda días en registrarlas;
-        cuando la misma factura aparece en Odoo, la versión Odoo gana). Notas de crédito restan.
+        Pedido = líneas de {og.poName} en Odoo (sincronizadas). Facturado = toda factura del mes:
+        proveedor en Odoo, <b>factura PDF del correo</b> que Odoo todavía no tiene, y entrega directa.
+        Cuando la misma factura aparece en Odoo, la versión Odoo gana. Notas de crédito restan.
         «El porcentaje de cumplimiento del fill rate que el proveedor tenga… en vivo» (Alexis).
       </div>
       {datos.pdfTotal > 0 && (
@@ -1096,40 +1200,41 @@ function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; 
         </div>
       )}
       <PanelConciliacion
-        mes={og.mes.slice(0, 7)}
-        efectivos={conciliacion?.enlaces ?? []}
+        mes={orden.mes}
+        efectivos={conciliacion.enlaces}
         persistidos={payload.enlacesFactura}
-        excepciones={conciliacion?.excepciones ?? []}
-        odooSinPdf={conciliacion?.odooSinPdf ?? []}
+        excepciones={conciliacion.excepciones}
+        odooSinPdf={conciliacion.odooSinPdf}
         soloLectura={soloLectura}
       />
-      {saldos.directasExcluidas.cajas > 0 && (
-        <div className="mb-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-          Entregas directas del mes ({saldos.directasExcluidas.facturas.join(', ')}:{' '}
-          {fmt(saldos.directasExcluidas.cajas)} cajas) NO descuentan la orden global — pertenecen a sus
-          órdenes hijas PO-PZ11 (mecánica Z11 de Alexis) y se excluyen de este conteo.
-        </div>
-      )}
-      <div className="mb-4 grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-7">
         {[
-          { l: 'Pedido (cajas)', v: fmt(saldos.totales.pedido) },
-          { l: 'Facturado (cajas)', v: fmt(saldos.totales.facturado) },
-          { l: 'Recibidas (cajas)', v: fmt(saldos.totales.recibidas) },
-          { l: 'Saldo (cajas)', v: fmt(saldos.totales.pedido - saldos.totales.facturado) },
-          { l: 'Fill rate global', v: `${(saldos.totales.fill * 100).toLocaleString('es-GT', { maximumFractionDigits: 1 })}%` },
+          { l: 'Pedido (cajas)', v: fmt(saldos.totales.pedido), rojo: false },
+          { l: 'Facturado (cajas)', v: fmt(saldos.totales.facturado), rojo: false },
+          { l: 'Recibidas (cajas)', v: fmt(saldos.totales.recibidas), rojo: false },
+          { l: 'Saldo (cajas)', v: fmt(saldoCajas), rojo: saldoCajas < 0 },
+          { l: 'Pedido (m³)', v: `${m3(volumen.totales.m3Pedido)} m³`, rojo: false },
+          { l: 'Facturado (m³)', v: `${m3(volumen.totales.m3Facturado)} m³`, rojo: false },
         ].map((k) => (
           <div key={k.l} className="rounded-lg border border-slate-200 px-3 py-2">
             <div className="text-[11px] text-slate-500">{k.l}</div>
-            <div className="text-lg font-bold text-slate-800 tabular-nums">{k.v}</div>
+            <div className={`text-lg font-bold tabular-nums ${k.rojo ? 'text-red-600' : 'text-slate-800'}`}>{k.v}</div>
           </div>
         ))}
+        <div className="rounded-lg border border-slate-200 px-3 py-2">
+          <div className="text-[11px] text-slate-500">Fill rate global</div>
+          <div className="mt-1"><BarraFill fill={saldos.totales.fill} /></div>
+        </div>
       </div>
+      <NotaSinCubicaje codigos={volumen.totales.sinCubicaje} />
       <table className="text-xs border-collapse min-w-[480px] mb-4">
         <thead className="bg-slate-50">
           <tr>
             <ThCol id="categoria">Categoría</ThCol>
             <ThCol id="cumpl.catPedido" align="right">Pedido</ThCol>
             <ThCol id="cumpl.catFacturado" align="right">Facturado</ThCol>
+            <ThCol id="cumpl.catM3Pedido" align="right">Pedido m³</ThCol>
+            <ThCol id="cumpl.catM3Facturado" align="right">Facturado m³</ThCol>
             <ThCol id="cumpl.fill">Fill</ThCol>
           </tr>
         </thead>
@@ -1139,7 +1244,9 @@ function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; 
               <td className={TD}>{c.cat}</td>
               <td className={TDR}>{qty(c.pedido)}</td>
               <td className={TDR}>{qty(c.facturado)}</td>
-              <td className={TD}>{barra(c.fill)}</td>
+              <td className={TDR}>{m3(c.m3Pedido)}</td>
+              <td className={TDR}>{m3(c.m3Facturado)}</td>
+              <td className={TD}><BarraFill fill={c.fill} /></td>
             </tr>
           ))}
         </tbody>
@@ -1154,6 +1261,8 @@ function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; 
               <ThCol id="cumpl.facturado" align="right">Facturado</ThCol>
               <ThCol id="cumpl.recibidas" align="right">Recibidas</ThCol>
               <ThCol id="cumpl.saldo" align="right">Saldo</ThCol>
+              <ThCol id="cumpl.m3Pedido" align="right">Pedido m³</ThCol>
+              <ThCol id="cumpl.m3Facturado" align="right">Facturado m³</ThCol>
               <ThCol id="cumpl.fill">Fill</ThCol>
             </tr>
           </thead>
@@ -1176,7 +1285,9 @@ function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; 
                 </td>
                 <td className={TDR}>{qty(p.recibidas)}</td>
                 <td className={`${TDR} ${p.saldo < 0 ? 'text-red-600' : ''}`}>{qty(p.saldo)}</td>
-                <td className={TD}>{barra(p.fill)}</td>
+                <td className={TDR}>{m3(p.m3Pedido)}</td>
+                <td className={TDR}>{m3(p.m3Facturado)}</td>
+                <td className={TD}><BarraFill fill={p.fill} /></td>
               </tr>
             ))}
           </tbody>
