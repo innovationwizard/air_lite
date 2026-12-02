@@ -62,6 +62,8 @@ interface Tarjeta {
   parse?: Parse;
   error?: string;
   destino: string | null;
+  /** Furgón de la semana abierta al que se cuelga esta factura. Opcional. */
+  furgonId: string | null;
   eta: string;
   detalleAbierto: boolean;
   recibo?: { guia: string | null; factura: string | null; lineas: number; cajas: number; pendientes: number };
@@ -100,6 +102,7 @@ const nuevoId = () => `t${(contador += 1)}`;
 
 export function FacturasClient({ etaConfig }: { etaConfig: EtaConfig }) {
   const [tarjetas, setTarjetas] = useState<Tarjeta[]>([]);
+  const [furgonesAbiertos, setFurgonesAbiertos] = useState<{ id: string; numero: number; destino: string; estado: string }[]>([]);
   const [arrastrando, setArrastrando] = useState(false);
   const [cargadas, setCargadas] = useState<FacturaCargada[]>([]);
   const [serie, setSerie] = useState<Serie | null>(null);
@@ -107,6 +110,16 @@ export function FacturasClient({ etaConfig }: { etaConfig: EtaConfig }) {
 
   const actualizar = useCallback((id: string, cambio: Partial<Tarjeta>) => {
     setTarjetas((prev) => prev.map((t) => (t.id === id ? { ...t, ...cambio } : t)));
+  }, []);
+
+  useEffect(() => {
+    void fetch('/api/compras-internacionales/reyma/semana')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { furgones?: { id: string; numero: number; destino: string; estado: string; folio_fiscal: string | null }[] } | null) => {
+        const lista = (j?.furgones ?? []).filter((f) => !f.folio_fiscal && (f.estado === 'enviado' || f.estado === 'editado'));
+        setFurgonesAbiertos(lista);
+      })
+      .catch(() => undefined);
   }, []);
 
   const recargarSerie = useCallback(async () => {
@@ -130,7 +143,7 @@ export function FacturasClient({ etaConfig }: { etaConfig: EtaConfig }) {
 
     const nuevas: Tarjeta[] = lista.map((f) => ({
       id: nuevoId(), nombre: f.name, estado: 'leyendo',
-      destino: null, eta: '', detalleAbierto: false,
+      destino: null, furgonId: null, eta: '', detalleAbierto: false,
     }));
     setTarjetas((prev) => [...nuevas, ...prev]);
 
@@ -178,7 +191,9 @@ export function FacturasClient({ etaConfig }: { etaConfig: EtaConfig }) {
       const r = await fetch('/api/compras-internacionales/reyma/factura/cargar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticket: t.ticket, destino: t.destino, eta: t.eta || null }),
+        body: JSON.stringify({
+          ticket: t.ticket, destino: t.destino, eta: t.eta || null, furgonId: t.furgonId,
+        }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -289,6 +304,7 @@ export function FacturasClient({ etaConfig }: { etaConfig: EtaConfig }) {
           key={t.id}
           t={t}
           etaConfig={etaConfig}
+          furgones={furgonesAbiertos}
           onCambio={(c) => actualizar(t.id, c)}
           onGuardar={() => void guardar(t)}
           onIdentificadorResuelto={(r) => void reevaluar(t, r)}
@@ -332,10 +348,11 @@ export function FacturasClient({ etaConfig }: { etaConfig: EtaConfig }) {
 /* ─────────────────────────────────────────────────────────────────────────── */
 
 function TarjetaFactura({
-  t, etaConfig, onCambio, onGuardar, onDescartar, onIdentificadorResuelto,
+  t, etaConfig, furgones, onCambio, onGuardar, onDescartar, onIdentificadorResuelto,
 }: {
   t: Tarjeta;
   etaConfig: EtaConfig;
+  furgones: { id: string; numero: number; destino: string }[];
   onCambio: (c: Partial<Tarjeta>) => void;
   onGuardar: () => void;
   onDescartar: () => void;
@@ -540,6 +557,26 @@ function TarjetaFactura({
           </p>
         )}
       </fieldset>
+
+      {furgones.length > 0 && (
+        <label className="mt-4 block text-[13px] font-semibold text-slate-700">
+          ¿Cuál furgón?
+          <select
+            value={t.furgonId ?? ''}
+            disabled={guardando}
+            onChange={(e) => onCambio({ furgonId: e.target.value || null })}
+            className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm font-normal"
+          >
+            <option value="">Sin furgón — queda en la cola de la semana</option>
+            {furgones.map((f) => (
+              <option key={f.id} value={f.id}>
+                Furgón {f.numero} · {nombreDestino(f.destino)}
+                {t.destino && t.destino !== f.destino ? ' · destino distinto' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       {/* ── Campo 2 de 2: ETA ──────────────────────────────────────────── */}
       <div className="mt-4">

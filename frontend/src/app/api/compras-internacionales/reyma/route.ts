@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/server';
 import { CAN_VIEW_COMPRAS_INTERNACIONALES } from '@/lib/auth/roles';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { noConfirmadoPorDestino } from './semana/store';
 import { fetchAll } from '@/lib/supabase/paginado';
 import type { ModeloRow, VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
 import { computePdfTransito, type PdfTransito } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/saldos';
@@ -405,6 +406,14 @@ export async function GET(request: Request) {
         )
       : new Map<string, PdfTransito>();
 
+    const sinFactura = await noConfirmadoPorDestino(service);
+    const sinFacturaSj = sinFactura.get('bodega-san-jose') ?? new Map<string, number>();
+    const sinFacturaPet = sinFactura.get('bodega-peten') ?? new Map<string, number>();
+    const sinFacturaZac = sinFactura.get('bodega-zacapa') ?? new Map<string, number>();
+    const cobertura = new Map<string, number>();
+    const { data: cobRows } = await service.from('reyma_cobertura_override').select('codigo, semanas');
+    for (const c of cobRows ?? []) cobertura.set(c.codigo, Number(c.semanas));
+
     const rows: VivoRow[] = products.map((p) => {
       const st = stockIdx.get(p.codigo) ?? {};
       const ov = overrideByCod.get(p.codigo);
@@ -424,6 +433,8 @@ export async function GET(request: Request) {
         pat: st['PAT'] ?? 0,
         psx: psxContada.get(p.codigo) ?? 0,
         transito: (transitoNormal.get(p.codigo) ?? 0) + (pdfTransito.get(p.codigo)?.cantidad ?? 0),
+        transitoNoConfirmado: sinFacturaSj.get(p.codigo) ?? 0,
+        semanasObjetivo: cobertura.get(p.codigo),
         proyeccion: tieneOverride ? (ov.cajas as number) : proyeccionDefault(p.codigo),
         proyOverride: tieneOverride,
         ventaPend: 0,
@@ -436,7 +447,11 @@ export async function GET(request: Request) {
         categoriaEsFallback: p.categoria_fuente === 'xlsx',
         proyeccionInfo: tieneOverride ? { autor: ov.autor, fecha: ov.created_at } : null,
         psxPorBodega: psxBod.get(p.codigo) ?? {},
-        transitoPorDestino: transitoBod.get(p.codigo) ?? {},
+        transitoPorDestino: {
+          ...(transitoBod.get(p.codigo) ?? {}),
+          ...(sinFacturaPet.get(p.codigo) ? { PET: (transitoBod.get(p.codigo)?.PET ?? 0) + (sinFacturaPet.get(p.codigo) ?? 0) } : {}),
+          ...(sinFacturaZac.get(p.codigo) ? { ZAC: (transitoBod.get(p.codigo)?.ZAC ?? 0) + (sinFacturaZac.get(p.codigo) ?? 0) } : {}),
+        },
         proyeccionPorBodega: proyeccionPorBodega(p.codigo),
       };
     });

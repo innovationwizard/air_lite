@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, Info, RotateCcw, Save, Truck, X } from 'lucide-react';
 import { syncAgeLabel, syncIsStale } from '@/lib/syncFreshness';
@@ -14,7 +15,6 @@ import {
   type VentasRow,
 } from '../reyma/engine';
 import {
-  generarPlan,
   mrpRegional,
   OBJETIVO_SEMANAS_REGIONAL_DEFAULT,
   type PlanFurgon,
@@ -904,7 +904,14 @@ function TabMrp({
                   {d.descProv}
                 </td>
                 <td className={`${TDR} ${d.f < 0 ? 'text-red-600' : ''}`}>{qty(d.f)}</td>
-                <td className={TDR}>{qty(d.g)}</td>
+                <td
+                  className={TDR}
+                  title={d.gNoConfirmado
+                    ? `Confirmado ${d.g}. Sin factura ${d.gNoConfirmado}. El neto suma los dos.`
+                    : undefined}
+                >
+                  {qty(d.g + d.gNoConfirmado)}
+                </td>
                 <td className={`${TDR} font-medium ${d.h < 0 ? 'text-red-600' : ''}`}>{qty(d.h)}</td>
                 <td className={TDR}>{qty(d.i)}</td>
                 <td className={TDR}>{qty(d.j)}</td>
@@ -1448,32 +1455,13 @@ function PlanPanel({
   onSaved: () => void;
   soloLectura: boolean;
 }) {
-  const [dias, setDias] = useState<string[]>(() => diasMarcados(payload.modelo?.diasDespacho));
-  const [maxPorDia, setMaxPorDia] = useState<number | null>(() => maxDeclarado(payload.modelo?.maxFurgonesDia));
-  const [plan, setPlan] = useState<PlanFurgon[] | null>(null);
-  const [avisos, setAvisos] = useState<string[]>([]);
+  const dias = diasMarcados(payload.modelo?.diasDespacho);
+  const maxPorDia = maxDeclarado(payload.modelo?.maxFurgonesDia);
+  const [plan] = useState<PlanFurgon[] | null>(null);
+  const [avisos] = useState<string[]>([]);
   const [cajasEdits, setCajasEdits] = useState<Record<string, number>>({});
 
   const cap = payload.config.capacidadM3;
-  const topeDiario = Math.max(6, maxDeclarado(payload.modelo?.maxFurgonesDia) ?? 0);
-  const puedeGenerar = capacidadUsable(cap) && dias.length > 0 && maxPorDia != null && maxPorDia >= 1;
-
-  const generar = () => {
-    if (!capacidadUsable(cap) || maxPorDia == null || maxPorDia < 1 || dias.length === 0) {
-      setPlan(null);
-      setAvisos([]);
-      return;
-    }
-    const r = generarPlan(mrpSorted, {
-      capacidadM3: cap,
-      codFurgonCompleto: payload.config.codFurgonCompleto,
-      dias,
-      maxPorDia,
-    });
-    setPlan(r.furgones);
-    setAvisos(r.avisos);
-    setCajasEdits({});
-  };
   const efectivo = (f: PlanFurgon, li: number) =>
     cajasEdits[`${f.no}|${li}`] ?? f.lineas[li].cajas;
   const totalM3 = (f: PlanFurgon) =>
@@ -1491,57 +1479,12 @@ function PlanPanel({
         <Truck className="h-4 w-4 shrink-0" /> Plan semanal de despacho ({capacidadUsable(cap) ? `furgón de ${cap} m³` : 'capacidad de furgón sin definir'})
       </h3>
       <div className="flex flex-wrap items-center gap-3 text-xs mb-3">
-        <span className="text-slate-600">Días:</span>
-        {DIAS_TODOS.map((d) => (
-          <label key={d} className="inline-flex items-center gap-1">
-            <input
-              type="checkbox"
-              checked={dias.includes(d)}
-              onChange={(e) =>
-                setDias(e.target.checked ? DIAS_TODOS.filter((x) => dias.includes(x) || x === d) : dias.filter((x) => x !== d))
-              }
-            />
-            {d}
-            {d === 'Jueves' && (
-              <span className="text-[10px] text-slate-400" title="Excluido por preferencia (llega en fin de semana) — no está escrito en piedra (Alexis)">
-                *
-              </span>
-            )}
-          </label>
-        ))}
-        <span className="text-slate-600 ml-2">Máx furgones/día:</span>
-        <input
-          type="number"
-          min={1}
-          max={topeDiario}
-          value={maxPorDia ?? ''}
-          placeholder="—"
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (raw.trim() === '') {
-              setMaxPorDia(null);
-              return;
-            }
-            const n = Math.floor(Number(raw));
-            if (!Number.isFinite(n)) return;
-            setMaxPorDia(Math.max(1, Math.min(topeDiario, n)));
-          }}
-          className="w-14 rounded border border-slate-300 px-1 py-0.5 text-right"
-          title={payload.modelo?.slug === 'reyma'
-            ? 'Sale de modelo_proveedor.max_furgones_dia. La recepción de 6 furgones/día es compartida con Wilmer (regla 5).'
-            : 'Máximo de furgones por día de este modelo (modelo_proveedor.max_furgones_dia).'}
-        />
-        <button
-          type="button"
-          onClick={generar}
-          disabled={!puedeGenerar}
-          title={puedeGenerar ? undefined : 'Faltan capacidad, días de despacho o el máximo por día'}
-          className={`rounded px-3 py-1 font-medium text-white ${
-            puedeGenerar ? 'bg-emerald-600 hover:bg-emerald-700' : 'cursor-not-allowed bg-slate-300'
-          }`}
+        <Link
+          href="/compras-internacionales/reyma-vivo/semana"
+          className="rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-700"
         >
-          Generar plan
-        </button>
+          Abrir la semana
+        </Link>
         {plan && !soloLectura && (
           <button
             onClick={async () => {
@@ -1620,7 +1563,7 @@ function PlanPanel({
       {!plan && (
         <div className="text-[11px] text-slate-500">
           {capacidadUsable(cap)
-            ? `Genera el plan a partir del MRP (abajo): prioriza menor nivel, llena furgones de ${cap} m³, VT10 va en furgones dedicados, y asigna días respetando el máximo diario. Las cajas quedan editables antes de guardar.`
+            ? `La semana se arma en su propia página, con la capacidad de ${cap} m³ y el mismo packer.`
             : `El plan no se arma: ${payload.modelo?.nombre ?? 'este modelo'} no tiene capacidad de furgón cargada.`}
         </div>
       )}

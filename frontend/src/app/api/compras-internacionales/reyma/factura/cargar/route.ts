@@ -146,6 +146,18 @@ export async function POST(request: Request) {
     }
   }
 
+  const furgonId = typeof body.furgonId === 'string' ? body.furgonId.trim() : '';
+  if (furgonId) {
+    const { data: furgon } = await reads.from('reyma_furgon').select('id, folio_fiscal, destino, estado').eq('id', furgonId).maybeSingle();
+    if (!furgon) return NextResponse.json({ error: 'No está ese furgón' }, { status: 404 });
+    if (furgon.folio_fiscal) return NextResponse.json({ error: 'Ese furgón ya tiene factura' }, { status: 409 });
+    if (furgon.destino !== destino) {
+      return NextResponse.json({
+        error: `El furgón va a ${furgon.destino} y esta factura se está marcando ${destino}.`,
+      }, { status: 409 });
+    }
+  }
+
   // ── Escribir ───────────────────────────────────────────────────────────────
   // El destino y el ETA son de Alexis; el resto viene del documento tal como el
   // servicio lo leyó. `autor` se estampa acá porque acá está la sesión.
@@ -213,6 +225,18 @@ export async function POST(request: Request) {
     .from('reyma_factura_staging')
     .update({ estado: 'cargada', cargada_at: new Date().toISOString() })
     .eq('id', ticket);
+
+  if (furgonId && staging.folio_fiscal) {
+    const { enlazarFactura } = await import('../../semana/store');
+    const enlace = await enlazarFactura(service, furgonId, staging.folio_fiscal, destino);
+    if (!enlace.ok) {
+      return NextResponse.json({
+        error: `La factura se cargó, pero no se pudo colgar del furgón: ${enlace.error}`,
+        guia: staging.guia,
+        factura: staging.factura,
+      }, { status: enlace.status });
+    }
+  }
 
   const cajas = aEscribir.reduce((s, f) => s + Number(f.cantidad ?? 0), 0);
   return NextResponse.json({

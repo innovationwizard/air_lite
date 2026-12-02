@@ -241,6 +241,12 @@ const allNavGroups: NavGroup[] = [
         subtitle: 'Facturas de REYMA y ETA del furgón',
       },
       {
+        name: 'Semana Reyma',
+        href: '/compras-internacionales/reyma-vivo/semana',
+        icon: Truck,
+        subtitle: 'Furgones de la semana y su factura',
+      },
+      {
         name: 'Facturas pendientes',
         href: '/compras-internacionales/facturas/pendientes',
         icon: PackageSearch,

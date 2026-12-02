@@ -191,6 +191,7 @@ describe('ROLLOUT_FOCUS — confinamiento de varias rutas', () => {
       '/compras-internacionales/facturas',
     ]);
     expect(isWithinFocus('/compras-internacionales/reyma-vivo', rutas!)).toBe(true);
+    expect(isWithinFocus('/compras-internacionales/reyma-vivo/semana', rutas!)).toBe(true);
     expect(isWithinFocus('/compras-internacionales/facturas', rutas!)).toBe(true);
   });
 

@@ -47,6 +47,16 @@ export interface ModeloRow {
   pat: number;
   psx: number;
   transito: number;
+  /**
+   * Cajas de furgones ya enviados y todavía sin factura. Entran al neto del
+   * MRP semanal y no al pedido del mes. Ausente = 0.
+   */
+  transitoNoConfirmado?: number;
+  /**
+   * Zona de cobertura de este código, en semanas. Ausente = `mrpSafetyWeeks`.
+   * La escribe Alexis; el motor no la propone.
+   */
+  semanasObjetivo?: number;
   /** Effective proyección as the workbook holds it (formula result or Alexis' override). */
   proyeccion: number;
   proyOverride: boolean;
@@ -407,8 +417,9 @@ export interface MrpDerived {
   descProv: string;
   cat: string;
   f: number; // inv disp bodega = SJ + PAT − PSX (regla medida; pendiente confirmar)
-  g: number; // tránsito
-  h: number; // inv neto
+  g: number; // tránsito confirmado (facturado, no recibido)
+  gNoConfirmado: number; // enviado, sin factura
+  h: number; // inv neto (confirmado + no confirmado)
   i: number; // prom mensual (proyección MODELO)
   j: number; // venta proyectada semanal
   k: number; // pedido óptimo semanal
@@ -416,6 +427,8 @@ export interface MrpDerived {
   m: number; // cubicaje
   n: number; // volumen pedido m³
   o: string; // prioridad
+  /** Semanas con las que se calculó el pedido de esta fila. */
+  semanasObjetivo: number;
   sj: number;
   z11: number;
   pet: number;
@@ -440,7 +453,19 @@ export function computeMrp(
   ventasByCod: Map<string, VentasRow>,
   proyeccionEdits: Record<string, number>,
 ): MrpResult {
-  const { weeksPerMonth, coverageSentinel, critMax, precaucionMax } = WORKBOOK_CONSTANTS;
+  const { weeksPerMonth, coverageSentinel, critMax, precaucionMax, mrpSafetyWeeks } = WORKBOOK_CONSTANTS;
+  const netoDe = (m: ModeloRow) => {
+    const noConf = m.transitoNoConfirmado ?? 0;
+    const semanas = m.semanasObjetivo ?? mrpSafetyWeeks;
+    const f = m.sj + m.pat - m.psx;
+    const g = m.transito;
+    const h = f + g + noConf;
+    const p = proyeccionEdits[m.cod] ?? m.proyeccion;
+    const j = xround(p / weeksPerMonth);
+    const k = Math.max(0, xround(j * semanas - h));
+    const l = j === 0 ? coverageSentinel : xround(h / j, 2);
+    return { f, g, h, p, j, k, l, noConf, semanas };
+  };
   const cap = data.mrp.capacidadM3;
   const fullCod = data.mrp.codFurgonCompleto;
   const dias = new Map(data.mrp.furgonDias.map((d) => [d.furgon, d.dia]));
@@ -450,10 +475,7 @@ export function computeMrp(
     if (!row.inDespacho) return 0;
     const m = modeloByCod.get(row.cod);
     if (!m) return 0;
-    const p = proyeccionEdits[row.cod] ?? m.proyeccion;
-    const j = xround(p / weeksPerMonth);
-    const h = m.sj + m.pat - m.psx + m.transito;
-    const k = Math.max(0, xround(j * 2 - h));
+    const { k } = netoDe(m);
     const w = row.cod === fullCod ? xfloorSig(k, Math.floor(cap / m.cub)) : k;
     return w * m.cub;
   });
@@ -467,13 +489,7 @@ export function computeMrp(
   const rows = data.mrp.rows.map((row, idx): MrpDerived => {
     const m = modeloByCod.get(row.cod);
     if (!m) throw new Error(`MRP: código ${row.cod} sin fila en MODELO`);
-    const p = proyeccionEdits[row.cod] ?? m.proyeccion;
-    const f = m.sj + m.pat - m.psx;
-    const g = m.transito;
-    const h = f + g;
-    const j = xround(p / weeksPerMonth);
-    const k = Math.max(0, xround(j * 2 - h));
-    const l = j === 0 ? coverageSentinel : xround(h / j, 2);
+    const { f, g, h, p, j, k, l, noConf, semanas } = netoDe(m);
     const o =
       l < critMax ? 'CRITICO < 2 sem' : l < precaucionMax ? 'PRECAUCION < 4 sem' : 'OK >= 4 sem';
     let w: number | null = null;
@@ -508,12 +524,14 @@ export function computeMrp(
       cat: m.cat,
       f,
       g,
+      gNoConfirmado: noConf,
       h,
       i: p,
       j,
       k,
       l,
       m: m.cub,
+      semanasObjetivo: semanas,
       n: k * m.cub,
       o,
       sj: m.sj,
