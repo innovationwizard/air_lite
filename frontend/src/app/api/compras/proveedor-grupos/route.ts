@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/server';
 import { CAN_MANAGE_SUPPLIER_GROUPS } from '@/lib/auth/roles';
+import { fetchAll } from '@/lib/supabase/paginado';
 import { createServerSupabaseClient, createServiceRoleClient } from '@/lib/supabase/server';
 
 /**
@@ -25,39 +26,52 @@ export async function GET() {
 
   const supabase = await createServerSupabaseClient();
 
-  const [{ data: groups, error: groupsError }, { data: members, error: membersError },
-         { data: allSuppliers, error: suppliersError }] = await Promise.all([
-    supabase.from('supplier_groups').select('id, display_name').order('display_name'),
-    supabase.from('supplier_group_members')
-      .select('supplier_id, group_id, suppliers(id, name)'),
-    supabase.from('suppliers').select('id, name').eq('is_active', true).order('name'),
-  ]);
+  try {
+    // PostgREST corta una lectura en 1000 filas. `suppliers` ya pasa de
+    // 2000 activos, y el corte alfabético dejaba afuera a Plastifar (ambas
+    // razones sociales, cerca de la posición 1668): el buscador del panel
+    // sólo filtra lo que esta respuesta trajo. `fetchAll` pagina por una
+    // columna única; el orden de presentación se arma abajo.
+    const [groups, members, allSuppliers] = await Promise.all([
+      fetchAll<GroupRow>(() =>
+        supabase.from('supplier_groups').select('id, display_name'), 'id'),
+      fetchAll<MemberRow>(() =>
+        supabase.from('supplier_group_members')
+          .select('supplier_id, group_id, suppliers(id, name)'), 'supplier_id'),
+      fetchAll<SupplierRow>(() =>
+        supabase.from('suppliers').select('id, name').eq('is_active', true), 'id'),
+    ]);
 
-  if (groupsError) return NextResponse.json({ error: groupsError.message }, { status: 500 });
-  if (membersError) return NextResponse.json({ error: membersError.message }, { status: 500 });
-  if (suppliersError) return NextResponse.json({ error: suppliersError.message }, { status: 500 });
+    const membersByGroup = new Map<string, { id: number; name: string }[]>();
+    const groupedSupplierIds = new Set<number>();
+    for (const m of members) {
+      if (!m.suppliers) continue;
+      groupedSupplierIds.add(m.supplier_id);
+      const list = membersByGroup.get(m.group_id) ?? [];
+      list.push({ id: m.suppliers.id, name: m.suppliers.name });
+      membersByGroup.set(m.group_id, list);
+    }
 
-  const membersByGroup = new Map<string, { id: number; name: string }[]>();
-  const groupedSupplierIds = new Set<number>();
-  for (const m of (members ?? []) as unknown as MemberRow[]) {
-    if (!m.suppliers) continue;
-    groupedSupplierIds.add(m.supplier_id);
-    const list = membersByGroup.get(m.group_id) ?? [];
-    list.push({ id: m.suppliers.id, name: m.suppliers.name });
-    membersByGroup.set(m.group_id, list);
+    const result = {
+      groups: groups
+        .map((g) => ({
+          id: g.id,
+          displayName: g.display_name,
+          members: (membersByGroup.get(g.id) ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+        }))
+        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+      ungrouped: allSuppliers
+        .filter((s) => !groupedSupplierIds.has(s.id))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    };
+
+    return NextResponse.json(result);
+  } catch (e) {
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'Error cargando grupos' },
+      { status: 500 },
+    );
   }
-
-  const result = {
-    groups: ((groups ?? []) as GroupRow[]).map((g) => ({
-      id: g.id,
-      displayName: g.display_name,
-      members: (membersByGroup.get(g.id) ?? []).sort((a, b) => a.name.localeCompare(b.name)),
-    })),
-    ungrouped: ((allSuppliers ?? []) as SupplierRow[])
-      .filter((s) => !groupedSupplierIds.has(s.id)),
-  };
-
-  return NextResponse.json(result);
 }
 
 /** POST — crear un grupo con un nombre y al menos un miembro. */
