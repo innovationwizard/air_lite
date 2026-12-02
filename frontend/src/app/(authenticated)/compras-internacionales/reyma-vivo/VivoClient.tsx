@@ -19,6 +19,15 @@ import {
   OBJETIVO_SEMANAS_REGIONAL_DEFAULT,
   type PlanFurgon,
 } from './planificacion';
+import {
+  agruparFurgones,
+  sugeridoDe,
+  vistaAgrupada,
+  vistaEnOrden,
+  type FurgonVista,
+  type TrozoFurgon,
+} from './agruparFurgones';
+import { juevesDeLaSemana } from './semana';
 import type { EnlaceFactura, ReymaVivoPayload, VivoRow } from './types';
 import { computeSaldos, conVolumen, type VolumenRow } from './saldos';
 import { conciliar, type Enlace, type Excepcion } from './conciliacion';
@@ -738,6 +747,18 @@ function TabModelo({
   );
 }
 
+interface SemanaCorta {
+  semana: { corte: string; capacidad_m3: number } | null;
+  furgones: {
+    numero: number;
+    dia: string | null;
+    dedicado: boolean;
+    lineas: { codigo: string; cajas: number; cubicaje: number }[];
+  }[];
+  solos?: string[];
+  solosDefinidos?: boolean;
+}
+
 function TabMrp({
   payload,
   mrpSorted,
@@ -754,6 +775,58 @@ function TabMrp({
   const [bodega, setBodega] = useState<'SJ' | 'ZAC' | 'PET' | 'Z11'>('SJ');
   const [objetivo, setObjetivo] = useState(OBJETIVO_SEMANAS_REGIONAL_DEFAULT);
   const orden = useOrdenSaldos(payload);
+  const [porFurgon, setPorFurgon] = useState(false);
+  const [semanaVista, setSemanaVista] = useState<SemanaCorta | null>(null);
+  useEffect(() => {
+    let sigue = true;
+    fetch('/api/compras-internacionales/reyma/semana')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: SemanaCorta | null) => { if (sigue) setSemanaVista(j); })
+      .catch(() => { if (sigue) setSemanaVista(null); });
+    return () => { sigue = false; };
+  }, [payload]);
+  const agrupacion = useMemo(() => {
+    const d = new Date();
+    const hoy = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const guardada = semanaVista?.semana?.corte === juevesDeLaSemana(hoy) ? semanaVista : null;
+    const cap = guardada ? Number(guardada.semana?.capacidad_m3) : payload.config.capacidadM3;
+    if (!capacidadUsable(cap)) return null;
+    const solos = semanaVista?.solosDefinidos
+      ? (semanaVista.solos ?? [])
+      : (payload.config.codFurgonCompleto ? [payload.config.codFurgonCompleto] : []);
+    const furgones: FurgonVista[] = guardada
+      ? (guardada.furgones ?? []).map((f) => ({
+          no: f.numero,
+          dia: f.dia,
+          dedicado: f.dedicado,
+          lineas: f.lineas.map((l) => ({ codigo: l.codigo, cajas: Number(l.cajas), cubicaje: Number(l.cubicaje) })),
+        }))
+      : agruparFurgones(
+          mrpSorted.filter((row) => (row.w ?? 0) > 0 && row.m > 0).map((row) => ({
+            codigo: row.cod, cajas: row.w ?? 0, cubicaje: row.m,
+          })),
+          {
+            capacidadM3: cap,
+            dias: diasMarcados(payload.modelo?.diasDespacho),
+            maxPorDia: maxDeclarado(payload.modelo?.maxFurgonesDia) ?? undefined,
+            codigosSolo: solos,
+          },
+        ).furgones;
+    const totalM3 = furgones.reduce((s, f) => s + f.lineas.reduce((a, l) => a + l.cajas * l.cubicaje, 0), 0);
+    const ultimo = furgones[furgones.length - 1];
+    const ultimoM3 = ultimo ? ultimo.lineas.reduce((s, l) => s + l.cajas * l.cubicaje, 0) : 0;
+    return {
+      plana: vistaEnOrden(mrpSorted, furgones),
+      grupo: vistaAgrupada(mrpSorted, furgones),
+      resumen: {
+        sugerido: sugeridoDe(totalM3, cap),
+        cantidad: furgones.length,
+        parcial: ultimo && ultimoM3 < cap - 1e-6 ? ultimo.no : null,
+        guardada: Boolean(guardada),
+      },
+    };
+  }, [mrpSorted, payload, semanaVista]);
+  const puesto = useMemo(() => new Map(mrpSorted.map((d, i) => [d.cod, i + 1])), [mrpSorted]);
   const regional = useMemo(
     () =>
       bodega === 'SJ'
@@ -864,17 +937,24 @@ function TabMrp({
       {bodega === 'SJ' && (
       <>
       <TiraPo payload={payload} orden={orden} />
-      <PlanPanel payload={payload} mrpSorted={mrpSorted} flash={flash} onSaved={onSaved} soloLectura={soloLectura} />
+      <PlanPanel payload={payload} mrpSorted={mrpSorted} flash={flash} onSaved={onSaved} soloLectura={soloLectura} resumen={agrupacion?.resumen ?? null} />
       <div className="bg-white rounded-lg border border-slate-200 p-4">
-      <div className="mb-2 text-[11px] text-slate-500">
-        Ordenado por nivel de inventario (menor cobertura = mayor prioridad). Inv. Disp. Bodega = San José + Patios −
-        PxS (regla confirmada por Alexis).
+      <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+        <span>
+          Ordenado por nivel de inventario (menor cobertura = mayor prioridad). Inv. Disp. Bodega = San José + Patios −
+          PxS (regla confirmada por Alexis).
+        </span>
+        <label className="inline-flex items-center gap-1 text-slate-700">
+          <input type="checkbox" checked={porFurgon} onChange={(e) => setPorFurgon(e.target.checked)} />
+          Agrupar por furgón
+        </label>
       </div>
       <div className="overflow-x-auto">
         <table className="text-xs border-collapse min-w-full">
           <thead className="bg-slate-50">
             <tr>
               <ThCol id="mrp.puesto">#</ThCol>
+              <ThCol id="mrp.furgon">Furgón</ThCol>
               <ThCol id="codigo">Código</ThCol>
               <ThCol id="clave">Clave</ThCol>
               <ThCol id="descripcion">Descripción</ThCol>
@@ -892,12 +972,36 @@ function TabMrp({
             </tr>
           </thead>
           <tbody>
-            {mrpSorted.map((d, i) => (
+            {(agrupacion ? (porFurgon ? agrupacion.grupo : agrupacion.plana) : mrpSorted.map((d) => ({ tipo: 'fila' as const, row: d, trozos: [] as TrozoFurgon[] }))).map((item, i) => {
+              if (item.tipo === 'banda') {
+                return (
+                  <tr key={`b-${item.no}-${i}`} className="border-t border-slate-300 bg-slate-100">
+                    <td className="px-2 py-1.5 font-semibold text-slate-800" colSpan={16}>
+                      Furgón {item.no}{item.dia ? ` · ${item.dia}` : ''}{item.dedicado ? ' · solo' : ''}
+                      {' · '}{m3(item.totalM3)} m³ · {qty(item.totalCajas)} cajas
+                    </td>
+                  </tr>
+                );
+              }
+              if (item.tipo === 'titulo') {
+                return (
+                  <tr key={`t-${i}`} className="border-t border-amber-200 bg-amber-50">
+                    <td className="px-2 py-1.5 font-semibold text-amber-900" colSpan={16}>{item.texto}</td>
+                  </tr>
+                );
+              }
+              const d = item.row;
+              return (
               <tr
-                key={d.cod}
+                key={`${d.cod}-${item.trozos[0]?.no ?? 's'}-${i}`}
                 className={`border-t border-slate-100 ${d.l < 2 ? 'bg-red-50' : 'hover:bg-slate-50'}`}
               >
-                <td className={TDR}>{i + 1}</td>
+                <td className={TDR}>{puesto.get(d.cod) ?? ''}</td>
+                <td className={TD}>
+                  {item.trozos.length === 0
+                    ? ''
+                    : item.trozos.map((t) => `F${t.no} · ${qty(t.cajas)}${t.parcial ? ' · parcial' : ''}${t.dedicado ? ' · solo' : ''}`).join(' / ')}
+                </td>
                 <td className={`${TD} font-mono`}>{d.cod}</td>
                 <td className={TD}>{d.clave}</td>
                 <td className={`${TD} max-w-[240px] truncate`} title={d.descProv}>
@@ -922,7 +1026,8 @@ function TabMrp({
                 <td className={TDR}>{d.x === null ? '' : m3(d.x)}</td>
                 <CeldaPo codigo={d.cod} porCodigo={orden?.porCodigo ?? null} />
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -1448,12 +1553,14 @@ function PlanPanel({
   flash,
   onSaved,
   soloLectura,
+  resumen,
 }: {
   payload: ReymaVivoPayload;
   mrpSorted: MrpDerived[];
   flash: (m: string) => void;
   onSaved: () => void;
   soloLectura: boolean;
+  resumen?: { sugerido: number; cantidad: number; parcial: number | null; guardada: boolean } | null;
 }) {
   const dias = diasMarcados(payload.modelo?.diasDespacho);
   const maxPorDia = maxDeclarado(payload.modelo?.maxFurgonesDia);
@@ -1485,6 +1592,14 @@ function PlanPanel({
         >
           Abrir la semana
         </Link>
+        {resumen && (
+          <span className="text-sm text-slate-800">
+            {resumen.sugerido.toLocaleString('es-GT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} furgones
+            {resumen.parcial != null ? ` · el furgón ${resumen.parcial} es el parcial` : ''}
+            {` · ${resumen.cantidad} en la lista`}
+            {resumen.guardada ? ' · semana guardada' : ' · vista previa'}
+          </span>
+        )}
         {plan && !soloLectura && (
           <button
             onClick={async () => {

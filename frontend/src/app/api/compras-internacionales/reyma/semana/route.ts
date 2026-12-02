@@ -7,6 +7,8 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import {
   actualizarCapacidad,
   guardarPropuesta,
+  guardarSolos,
+  leerSolos,
   leerUltimaSemana,
   type StoreResult,
 } from './store';
@@ -45,6 +47,7 @@ export async function GET() {
   }
 
   const sugerencias = await sugerirRecibidos(db, semana.data.furgones);
+  const solos = await leerSolos(db);
 
   return NextResponse.json({
     semana: semana.data.semana,
@@ -53,6 +56,8 @@ export async function GET() {
     metas: metas ?? [],
     overrides: overrides ?? [],
     sugerencias,
+    solos: solos.ok ? solos.data.codigos : [],
+    solosDefinidos: solos.ok ? solos.data.definidos : false,
   });
 }
 
@@ -130,18 +135,29 @@ export async function POST(request: Request) {
     });
   }
   const codCompleto = typeof body.cod_furgon_completo === 'string' ? body.cod_furgon_completo : '';
-  const opts: PlanOpts = { capacidadM3: capacidad, codFurgonCompleto: codCompleto, dias, maxPorDia };
+  const codigosSolo = Array.isArray(body.codigos_solo)
+    ? body.codigos_solo.filter((c): c is string => typeof c === 'string')
+    : undefined;
+  const opts: PlanOpts & { codigosSolo?: string[] } = {
+    capacidadM3: capacidad, codFurgonCompleto: codCompleto, dias, maxPorDia, codigosSolo,
+  };
   const propuesta = proponerSemana(filas, opts);
   if (propuesta.furgones.length === 0) {
-    return badRequest('No hay productos en la zona de cobertura para armar la semana');
+    return badRequest(propuesta.avisos[0] ?? 'No hay cajas que llenen un furgón');
   }
+  const avisos = [...propuesta.avisos];
   const cubicaje = new Map(filas.map((f) => [f.cod, f.m]));
   const db = createServiceRoleClient();
+  if (codigosSolo) {
+    const lista = await guardarSolos(db, codigosSolo, autor(user));
+    if (!lista.ok && lista.status !== 503) return respuesta(lista);
+    if (!lista.ok) avisos.push(lista.error);
+  }
   const guardado = await guardarPropuesta(db, {
     corte, capacidad, dias, maxPorDia, autor: autor(user), furgones: propuesta.furgones, cubicaje,
   });
   if (!guardado.ok) return respuesta(guardado);
-  return NextResponse.json({ ok: true, id: guardado.data.semanaId, avisos: propuesta.avisos, banda: WORKBOOK_CONSTANTS.critMax });
+  return NextResponse.json({ ok: true, id: guardado.data.semanaId, avisos, banda: WORKBOOK_CONSTANTS.critMax });
 }
 
 export async function PATCH(request: Request) {

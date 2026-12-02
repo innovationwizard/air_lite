@@ -8,6 +8,7 @@ import { conciliar } from '../conciliacion';
 import { DESTINOS, nombreDestino } from '@/lib/reyma/destinos';
 import { fraccionMes, juevesDeLaSemana } from '../semana';
 import type { ReymaVivoPayload } from '../types';
+import { descargarFurgonesPdf, type PdfFurgon } from './furgonPdf';
 
 interface Linea {
   id: string;
@@ -51,6 +52,8 @@ interface Carga {
   metas: Meta[];
   overrides: { codigo: string; semanas: number }[];
   sugerencias: Record<string, boolean>;
+  solos?: string[];
+  solosDefinidos?: boolean;
 }
 
 const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -79,6 +82,8 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
   const [capacidad, setCapacidad] = useState('');
   const [dias, setDias] = useState<string[]>([]);
   const [maxDia, setMaxDia] = useState('');
+  const [solos, setSolos] = useState<string[]>([]);
+  const [codigoSolo, setCodigoSolo] = useState('');
   const hoy = hoyIso();
   const corte = juevesDeLaSemana(hoy);
 
@@ -102,11 +107,16 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
     if (vivoR.ok) {
       const v = (await vivoR.json()) as ReymaVivoPayload;
       setVivo(v);
+      if (sem.solosDefinidos) setSolos(sem.solos ?? []);
+      else if (v.config.codFurgonCompleto) setSolos([v.config.codFurgonCompleto]);
+      else setSolos([]);
       if (!sem.semana) {
         if (v.config.capacidadM3 != null) setCapacidad(String(v.config.capacidadM3));
         setDias(v.modelo?.diasDespacho ?? []);
         if (v.modelo?.maxFurgonesDia != null) setMaxDia(String(v.modelo.maxFurgonesDia));
       }
+    } else if (sem.solosDefinidos) {
+      setSolos(sem.solos ?? []);
     }
   }, []);
 
@@ -165,27 +175,50 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
 
   const armar = async () => {
     setError(null);
+    if (!vivo) { setAviso('El modelo todavía no carga'); return; }
     const cap = Number(capacidad);
     const max = Number(maxDia);
-    const lineas = mrp
-      .filter((r) => r.l < r.semanasObjetivo && (r.w ?? 0) > 0 && r.m > 0)
+    const lineas = [...mrp]
+      .filter((r) => (r.w ?? 0) > 0 && r.m > 0)
+      .sort((a, b) => a.l - b.l)
       .map((r) => ({
         codigo: r.cod, clave: r.clave, desc: r.descProv,
         cajas: r.w, m3: r.m, cobertura: r.l, semanas: r.semanasObjetivo,
       }));
-    const err = await enviar('/api/compras-internacionales/reyma/semana', 'POST', {
-      corte,
-      capacidad_m3: cap,
-      dias,
-      max_por_dia: max,
-      cod_furgon_completo: vivo?.config.codFurgonCompleto ?? '',
-      lineas,
+    const r = await fetch('/api/compras-internacionales/reyma/semana', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        corte,
+        capacidad_m3: cap,
+        dias,
+        max_por_dia: max,
+        cod_furgon_completo: vivo.config.codFurgonCompleto ?? '',
+        codigos_solo: solos,
+        lineas,
+      }),
     });
-    setAviso(err);
-    if (!err) await cargar();
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setAviso(j.error ?? `HTTP ${r.status}`); return; }
+    const avisos = Array.isArray(j.avisos) ? j.avisos.filter((a: unknown) => typeof a === 'string') : [];
+    setAviso(avisos.length ? avisos.join(' ') : null);
+    await cargar();
   };
 
   const guardarLinea = async (f: Furgon, codigo: string, cajas: number) => {
+    const lista = carga?.furgones ?? [];
+    const actual = f.lineas.find((l) => l.codigo === codigo);
+    const sig = lista.find((x) => x.numero === f.numero + 1);
+    const sigLinea = sig?.lineas.find((l) => l.codigo === codigo);
+    const suma = Number(actual?.cajas ?? 0) + Number(sigLinea?.cajas ?? 0);
+    if (carga?.semana && !f.dedicado && sig && !sig.dedicado && sigLinea && cajas <= suma) {
+      const err = await enviar('/api/compras-internacionales/reyma/semana/corte', 'POST', {
+        semana_id: carga.semana.id, numero: f.numero, codigo, cajas,
+      });
+      setAviso(err);
+      if (!err) await cargar();
+      return;
+    }
     const err = await enviar(`/api/compras-internacionales/reyma/semana/furgon/${f.id}`, 'PATCH', {
       lineas: [{ codigo, cajas }],
     });
@@ -193,27 +226,43 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
     if (!err) await cargar();
   };
 
-  const hoja = () => {
-    const furgones = carga?.furgones ?? [];
-    const w = window.open('', '_blank', 'width=900,height=700');
-    if (!w) { setAviso('Ventana de impresión bloqueada'); return; }
-    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    let cuerpo = `<h1>PEDIDO SEMANAL DE DESPACHO — LÍNEA REYMA</h1>`
-      + `<div class="meta">Semana del ${esc(carga?.semana?.corte ?? corte)} · Capacidad por furgón: ${esc(capacidad)} m³</div>`;
-    for (const f of furgones) {
-      const m3 = f.lineas.reduce((s, l) => s + Number(l.cajas) * Number(l.cubicaje), 0);
-      cuerpo += `<h2>Furgón ${f.numero}${f.dia ? ` · ${esc(f.dia)}` : ''} · ${esc(nombreDestino(f.destino))}${f.cliente ? ` · ${esc(f.cliente)}` : ''}</h2>`;
-      cuerpo += '<table><thead><tr><th>Clave</th><th>Descripción</th><th class="n">Cajas</th></tr></thead><tbody>';
-      for (const l of f.lineas) {
-        cuerpo += `<tr><td>${esc(clave.get(l.codigo) || l.codigo)}</td><td>${esc(desc.get(l.codigo) || l.codigo)}</td><td class="n">${l.cajas}</td></tr>`;
-      }
-      cuerpo += `<tr class="sub"><td colspan="2">${m3.toFixed(2)} m³</td><td class="n">${f.lineas.reduce((s, l) => s + Number(l.cajas), 0)}</td></tr></tbody></table>`;
-    }
-    w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"/><title>Semana Reyma</title>`
-      + '<style>body{font-family:Arial,sans-serif;font-size:12px;margin:24px}table{border-collapse:collapse;width:100%;margin:6px 0}'
-      + 'th,td{border:1px solid #999;padding:3px 6px}td.n,th.n{text-align:right}tr.sub td{font-weight:bold;background:#f0f0f0}</style>'
-      + `</head><body>${cuerpo}<script>window.onload=function(){window.print()}<` + '/script></body></html>');
-    w.document.close();
+  const pdfDe = (soloNumero?: number) => {
+    const lista = carga?.furgones ?? [];
+    const cortePdf = carga?.semana?.corte ?? corte;
+    const cap = Number(capacidad);
+    const docs: PdfFurgon[] = lista.map((f) => ({
+      numero: f.numero,
+      dia: f.dia,
+      destino: nombreDestino(f.destino),
+      cliente: f.cliente,
+      dedicado: f.dedicado,
+      lineas: f.lineas.map((l) => ({
+        clave: clave.get(l.codigo) || l.codigo,
+        desc: desc.get(l.codigo) || l.codigo,
+        cajas: Number(l.cajas),
+        m3: Number(l.cajas) * Number(l.cubicaje),
+        parcial: lista.some((o) => o.numero !== f.numero && o.lineas.some((x) => x.codigo === l.codigo)),
+      })),
+    }));
+    void descargarFurgonesPdf(cortePdf, cap, docs, soloNumero).catch(() => setAviso('No se pudo armar el PDF'));
+  };
+
+  const rearmar = async (numero: number) => {
+    if (!carga?.semana || !vivo) return;
+    if (!window.confirm('Se vuelven a armar este furgón y los que siguen. Los anteriores quedan igual.')) return;
+    const lineas = [...mrp]
+      .filter((r) => (r.w ?? 0) > 0 && r.m > 0)
+      .map((r) => ({ codigo: r.cod, cajas: r.w, m3: r.m, cobertura: r.l }));
+    const r = await fetch('/api/compras-internacionales/reyma/semana/rearmar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ semana_id: carga.semana.id, numero, codigos_solo: solos, lineas }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setAviso(j.error ?? `HTTP ${r.status}`); return; }
+    const avisos = Array.isArray(j.avisos) ? j.avisos.filter((a: unknown) => typeof a === 'string') : [];
+    setAviso(avisos.length ? avisos.join(' ') : null);
+    await cargar();
   };
 
   const semana = carga?.semana ?? null;
@@ -227,6 +276,10 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
     porCod.forEach((c) => { n += c; });
     return s + n;
   }, 0);
+  const m3Furgones = furgones.reduce((s, f) => s + f.lineas.reduce((a, l) => a + Number(l.cajas) * Number(l.cubicaje), 0), 0);
+  const ultimo = furgones[furgones.length - 1];
+  const m3Ultimo = ultimo ? ultimo.lineas.reduce((s, l) => s + Number(l.cajas) * Number(l.cubicaje), 0) : 0;
+  const parcialNo = ultimo && Number(capacidad) > 0 && m3Ultimo < Number(capacidad) - 1e-6 ? ultimo.numero : null;
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -239,7 +292,7 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
       <p className="mb-4 text-sm text-slate-600">
         Corte {corte}
         {semana ? ` · semana guardada del ${semana.corte} (${semana.estado})` : ' · todavía no hay semana guardada'}
-        {' · '}la zona de la línea es {WORKBOOK_CONSTANTS.mrpSafetyWeeks} semanas, salvo el código que vos cambies.
+        {' · '}entran los productos con cajas a despachar, de menor cobertura a mayor.
       </p>
 
       {(error || aviso) && (
@@ -297,24 +350,68 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
         <section className="mb-4 text-sm text-slate-700">
           Cajas en los furgones {cajasEnviadas.toLocaleString('es-GT')}
           {' · '}cajas en las facturas colgadas {cajasFacturadas.toLocaleString('es-GT')}
+          {Number(capacidad) > 0 && (
+            <>
+              {' · '}
+              {(m3Furgones / Number(capacidad)).toLocaleString('es-GT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} furgones
+              {parcialNo != null ? ` · el furgón ${parcialNo} es el parcial` : ''}
+            </>
+          )}
         </section>
       )}
 
-      {!soloLectura && (
-        <div className="mb-4 flex flex-wrap gap-2">
+      <section className="mb-4 rounded-lg border border-slate-200 bg-white p-4 text-sm">
+        <h2 className="mb-2 font-medium text-slate-800">Viajan solos</h2>
+        <p className="mb-2 text-xs text-slate-500">Cada uno llena furgones enteros y no se mezcla. El resto del pedido se parte si no cabe.</p>
+        <ul className="mb-2 flex flex-wrap gap-2">
+          {solos.map((cod) => (
+            <li key={cod} className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs">
+              <span className="font-mono">{clave.get(cod) || cod}</span>
+              {!soloLectura && (
+                <button type="button" className="text-slate-500" onClick={() => setSolos(solos.filter((c) => c !== cod))} aria-label={`Quitar ${cod}`}>×</button>
+              )}
+            </li>
+          ))}
+          {solos.length === 0 && <li className="text-xs text-slate-500">Ninguno. Todo se puede mezclar.</li>}
+        </ul>
+        {!soloLectura && (
+          <div className="flex flex-wrap gap-2">
+            <select value={codigoSolo} onChange={(e) => setCodigoSolo(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-xs">
+              <option value="">Agregar código</option>
+              {(vivo?.rows ?? []).filter((r) => !solos.includes(r.cod)).map((r) => (
+                <option key={r.cod} value={r.cod}>{r.clave} · {r.desc || r.prodReyma}</option>
+              ))}
+            </select>
+            <button type="button" className="rounded border border-slate-300 px-2 py-1 text-xs" onClick={() => {
+              if (codigoSolo && !solos.includes(codigoSolo)) setSolos([...solos, codigoSolo]);
+              setCodigoSolo('');
+            }}>Agregar</button>
+            <button type="button" className="rounded border border-slate-300 px-2 py-1 text-xs" onClick={() => {
+              void enviar('/api/compras-internacionales/reyma/semana/solos', 'POST', { codigos: solos }).then(async (err) => {
+                setAviso(err ?? 'Lista guardada');
+                if (!err) await cargar();
+              });
+            }}>Guardar lista</button>
+          </div>
+        )}
+      </section>
+
+      <div className="mb-4 flex flex-wrap gap-2">
+        {!soloLectura && (
           <button type="button" onClick={() => void armar()} className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white">
             Armar semana
           </button>
-          <button type="button" onClick={hoja} disabled={!semana} className="rounded border border-slate-300 px-3 py-1.5 text-sm">
-            Hoja para Reyma
-          </button>
-          {semana && semana.estado === 'abierta' && (
+        )}
+        <button type="button" onClick={() => pdfDe()} disabled={!semana} className="rounded border border-slate-300 px-3 py-1.5 text-sm">
+          Semana.pdf
+        </button>
+        {!soloLectura && semana && semana.estado === 'abierta' && (
             <button type="button" onClick={() => void enviar('/api/compras-internacionales/reyma/semana/enviar', 'POST', { semana_id: semana.id }).then(async (err) => { setAviso(err); if (!err) await cargar(); })}
               className="rounded border border-slate-300 px-3 py-1.5 text-sm">
               Marcar enviada
             </button>
           )}
-          {semana && semana.estado !== 'cerrada' && (
+          {!soloLectura && semana && semana.estado !== 'cerrada' && (
             <button type="button" onClick={() => void enviar('/api/compras-internacionales/reyma/semana/cerrar', 'POST', { semana_id: semana.id, forzar: false }).then(async (err) => {
               if (err) {
                 if (window.confirm(`${err} ¿Cerrarla igual?`)) {
@@ -328,7 +425,6 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
             </button>
           )}
         </div>
-      )}
 
       <div className="space-y-3">
         {furgones.map((f) => {
@@ -343,6 +439,14 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
                 <span className={Number.isFinite(capN) && m3 > capN + 1e-9 ? 'font-medium text-amber-700' : 'text-slate-600'}>
                   {m3.toLocaleString('es-GT', { maximumFractionDigits: 2 })} m³
                 </span>
+                <button type="button" className="rounded border border-slate-300 px-2 py-0.5 text-xs" onClick={() => pdfDe(f.numero)}>
+                  PDF de este furgón
+                </button>
+                {!soloLectura && !f.folio_fiscal && semana && semana.estado !== 'cerrada' && (
+                  <button type="button" className="rounded border border-slate-300 px-2 py-0.5 text-xs" onClick={() => void rearmar(f.numero)}>
+                    Rearmar desde aquí
+                  </button>
+                )}
                 {carga?.sugerencias?.[f.id] && f.estado === 'facturado' && !soloLectura && (
                   <button type="button" className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800"
                     onClick={() => void enviar(`/api/compras-internacionales/reyma/semana/furgon/${f.id}/recibido`, 'POST', { fecha: hoy }).then(async (err) => { setAviso(err); if (!err) await cargar(); })}>
@@ -391,6 +495,10 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
                             className="w-20 rounded border border-slate-300 px-1 py-0.5 text-right"
                           />
                         </td>
+                        <td className="py-1 text-right text-slate-500">
+                          {(Number(l.cajas) * Number(l.cubicaje)).toLocaleString('es-GT', { maximumFractionDigits: 2 })} m³
+                          {furgones.some((o) => o.numero !== f.numero && o.lineas.some((x) => x.codigo === l.codigo)) ? ' · parcial' : ''}
+                        </td>
                         <td className="py-1 pl-2 text-slate-500">
                           {l.cajas !== l.cajas_propuestas ? `propuesto ${l.cajas_propuestas}` : ''}
                           {enFactura != null ? ` · factura ${enFactura}` : ''}
@@ -401,6 +509,28 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
                               }).then(async (err) => { setAviso(err); if (!err) await cargar(); })}>
                               Pasar el faltante al último furgón
                             </button>
+                          )}
+                          {!soloLectura && !f.folio_fiscal && !f.dedicado && semana && (
+                            <select
+                              value=""
+                              className="ml-2 rounded border border-slate-300 px-1 py-0.5"
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                if (!v) return;
+                                void enviar('/api/compras-internacionales/reyma/semana/mover', 'POST', {
+                                  semana_id: semana.id,
+                                  desde: f.numero,
+                                  codigo: l.codigo,
+                                  hacia: v === 'fuera' ? null : Number(v),
+                                }).then(async (err) => { setAviso(err); if (!err) await cargar(); });
+                              }}
+                            >
+                              <option value="">Mover</option>
+                              {furgones.filter((o) => o.numero !== f.numero && !o.dedicado && !o.folio_fiscal).map((o) => (
+                                <option key={o.id} value={o.numero}>Al furgón {o.numero}</option>
+                              ))}
+                              <option value="fuera">Sacar del despacho</option>
+                            </select>
                           )}
                         </td>
                       </tr>

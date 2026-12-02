@@ -80,15 +80,17 @@ describe('proponerSemana', () => {
     for (const f of furgones) expect(f.totalM3).toBeLessThanOrEqual(CAP + 1e-9);
   });
 
-  it('un código en la banda crítica entra y el que está en el borde no', () => {
+  it('entra cada código con cajas, también el que está en el borde de la banda, y deja fuera el de cero cajas', () => {
     const banda = WORKBOOK_CONSTANTS.critMax;
     const { furgones } = proponerSemana([
-      fila({ cod: 'DENTRO', w: 10, m: 0.1, l: banda - 0.01, semanasObjetivo: banda }),
       fila({ cod: 'BORDE', w: 10, m: 0.1, l: banda, semanasObjetivo: banda }),
+      fila({ cod: 'DENTRO', w: 10, m: 0.1, l: banda - 0.01, semanasObjetivo: banda }),
+      fila({ cod: 'CERO', w: 0, m: 0.1, l: 0.1, semanasObjetivo: banda }),
     ], OPTS);
     const codigos = furgones.flatMap((f) => f.lineas.map((l) => l.cod));
-    expect(codigos).toContain('DENTRO');
-    expect(codigos).not.toContain('BORDE');
+    expect(codigos[0]).toBe('DENTRO');
+    expect(codigos).toContain('BORDE');
+    expect(codigos).not.toContain('CERO');
   });
 });
 

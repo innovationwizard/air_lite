@@ -1,10 +1,11 @@
 /**
- * La semana de despacho de Reyma: el documento que `packLines` propone y
- * Alexis edita. No inventa capacidad ni cajas. La capacidad y el código que
- * viaja solo entran como argumentos, los mismos que ya usa el packer.
+ * La semana de despacho de Reyma: el documento que `agruparFurgones` propone
+ * y Alexis edita. No inventa capacidad ni cajas. La capacidad y los códigos
+ * que viajan solos entran como argumentos.
  */
 import { WORKBOOK_CONSTANTS, type MrpDerived } from '../reyma/engine';
-import { generarPlan, type PlanFurgon, type PlanOpts } from './planificacion';
+import { agruparFurgones, type AgruparLinea } from './agruparFurgones';
+import { type PlanFurgon, type PlanOpts } from './planificacion';
 
 export const DESTINO_DIRECTA = 'entrega-directa';
 
@@ -46,14 +47,61 @@ export function fraccionMes(iso: string): { dia: number; dias: number } {
   return { dia: d, dias: new Date(Date.UTC(y, m, 0)).getUTCDate() };
 }
 
+export interface ProponerOpts extends PlanOpts {
+  /**
+   * Códigos que viajan solos. Si viene el arreglo, aunque vacío, es la lista.
+   * Si no viene, se usa `codFurgonCompleto`.
+   */
+  codigosSolo?: string[];
+}
+
 /**
- * Arma la semana con el packer que ya existe. Entran las filas cuya cobertura
- * está bajo la zona de esa fila (`semanasObjetivo`, que sin override es
- * `mrpSafetyWeeks`). Un código en el borde de la zona no entra.
+ * Arma la semana en el orden del MRP: menor cobertura primero. Entra cada
+ * fila con cajas y cubicaje. Un código de la lista sola viaja en furgones
+ * enteros. El resto se parte cuando no cabe, y el sobrante abre el siguiente.
  */
-export function proponerSemana(rows: MrpDerived[], opts: PlanOpts): { furgones: PlanFurgon[]; avisos: string[] } {
-  const zona = rows.filter((r) => r.l < r.semanasObjetivo && (r.w ?? 0) > 0 && r.m > 0);
-  return generarPlan(zona, opts);
+export function proponerSemana(
+  rows: MrpDerived[],
+  opts: ProponerOpts,
+): { furgones: PlanFurgon[]; avisos: string[]; sugerido: number; sinSubir: AgruparLinea[] } {
+  const solos = opts.codigosSolo !== undefined
+    ? opts.codigosSolo.map((c) => c.trim()).filter(Boolean)
+    : (opts.codFurgonCompleto ? [opts.codFurgonCompleto] : []);
+  const orden = rows
+    .map((r, i) => ({ r, i }))
+    .filter(({ r }) => (r.w ?? 0) > 0 && r.m > 0)
+    .sort((a, b) => a.r.l - b.r.l || a.i - b.i)
+    .map(({ r }) => r);
+  const meta = new Map(orden.map((r) => [r.cod, r]));
+  const packed = agruparFurgones(
+    orden.map((r) => ({ codigo: r.cod, cajas: r.w ?? 0, cubicaje: r.m })),
+    {
+      capacidadM3: opts.capacidadM3,
+      dias: opts.dias,
+      maxPorDia: opts.maxPorDia,
+      codigosSolo: solos,
+    },
+  );
+  const furgones: PlanFurgon[] = packed.furgones.map((f) => ({
+    no: f.no,
+    dia: f.dia,
+    dedicado: f.dedicado,
+    lineas: f.lineas.map((l) => {
+      const src = meta.get(l.codigo);
+      return {
+        cod: l.codigo,
+        clave: src?.clave ?? '',
+        desc: src?.descProv ?? '',
+        cajas: l.cajas,
+        cubicaje: l.cubicaje,
+        m3: l.cajas * l.cubicaje,
+      };
+    }),
+    totalCajas: f.totalCajas,
+    totalM3: f.totalM3,
+    pct: opts.capacidadM3 > 0 ? f.totalM3 / opts.capacidadM3 : 0,
+  }));
+  return { furgones, avisos: packed.avisos, sugerido: packed.sugerido, sinSubir: packed.sinSubir };
 }
 
 export function cajasPorFurgonCompleto(capacidad: number, cubicaje: number): number {

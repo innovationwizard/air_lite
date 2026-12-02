@@ -1,0 +1,390 @@
+/**
+ * Agrupa el MRP de Reyma en furgones.
+ *
+ * Las líneas llegan en el orden del recorrido (menor cobertura primero).
+ * Esta función no las reordena. Un código de `codigosSolo` viaja solo, en
+ * furgones de floor(capacidad / cubicaje); lo que no completa otro furgón
+ * de ese código no se sube. Un producto suelto que no cabe se parte, y el
+ * resto es la primera línea del furgón siguiente.
+ */
+export interface AgruparLineaIn {
+  codigo: string;
+  cajas: number;
+  cubicaje: number;
+}
+
+export interface AgruparLinea {
+  codigo: string;
+  cajas: number;
+  cubicaje: number;
+}
+
+export interface AgruparFurgon {
+  no: number;
+  dia: string | null;
+  dedicado: boolean;
+  lineas: AgruparLinea[];
+  totalCajas: number;
+  totalM3: number;
+}
+
+export interface AgruparSettings {
+  capacidadM3: number;
+  dias?: string[];
+  maxPorDia?: number;
+  codigosSolo?: string[];
+  /** Cuántos furgones ya quedaron antes. El primero de este resultado sigue esa cuenta. */
+  yaArmados?: number;
+}
+
+export interface AgruparResult {
+  furgones: AgruparFurgon[];
+  avisos: string[];
+  /** Metros cúbicos colocados ÷ capacidad. El parcial del final entra en el decimal. */
+  sugerido: number;
+  sinSubir: AgruparLinea[];
+}
+
+export function sugeridoDe(totalM3: number, capacidad: number): number {
+  if (!(capacidad > 0) || !Number.isFinite(totalM3)) return 0;
+  return totalM3 / capacidad;
+}
+
+interface Abierto {
+  dedicado: boolean;
+  lineas: AgruparLinea[];
+  totalM3: number;
+  totalCajas: number;
+}
+
+export function agruparFurgones(lineas: AgruparLineaIn[], settings: AgruparSettings): AgruparResult {
+  const cap = settings.capacidadM3;
+  if (!Number.isFinite(cap) || cap <= 0) {
+    throw new Error('agruparFurgones: capacidadM3 debe ser un número mayor que cero');
+  }
+  const solos = new Set((settings.codigosSolo ?? []).map((c) => c.trim()).filter(Boolean));
+  const orden = normalizar(lineas);
+  const abiertos: Abierto[] = [];
+  const sinSubir: AgruparLinea[] = [];
+  const avisos: string[] = [];
+  let actual: Abierto | null = null;
+
+  const abrir = (dedicado: boolean): Abierto => {
+    const f: Abierto = { dedicado, lineas: [], totalM3: 0, totalCajas: 0 };
+    abiertos.push(f);
+    return f;
+  };
+  const agregar = (f: Abierto, codigo: string, cajas: number, cubicaje: number) => {
+    const ya = f.lineas.find((l) => l.codigo === codigo);
+    if (ya) ya.cajas += cajas;
+    else f.lineas.push({ codigo, cajas, cubicaje });
+    f.totalCajas += cajas;
+    f.totalM3 += cajas * cubicaje;
+  };
+
+  for (const linea of orden) {
+    if (solos.has(linea.codigo)) {
+      const porFurgon = Math.floor(cap / linea.cubicaje);
+      let resto = linea.cajas;
+      if (porFurgon > 0) {
+        while (resto >= porFurgon) {
+          const f = abrir(true);
+          agregar(f, linea.codigo, porFurgon, linea.cubicaje);
+          resto -= porFurgon;
+        }
+      }
+      if (resto > 0) {
+        sinSubir.push({ codigo: linea.codigo, cajas: resto, cubicaje: linea.cubicaje });
+        avisos.push(
+          `${linea.codigo}: ${resto} cajas no completan un furgón y se quedan fuera`,
+        );
+      }
+      actual = null;
+      continue;
+    }
+
+    let resto = linea.cajas;
+    while (resto > 0) {
+      if (!actual || actual.dedicado) actual = abrir(false);
+      const espacio = cap - actual.totalM3;
+      const caben = Math.floor((espacio + 1e-9) / linea.cubicaje);
+      if (caben < 1) {
+        if (actual.totalM3 <= 1e-9) {
+          sinSubir.push({ codigo: linea.codigo, cajas: resto, cubicaje: linea.cubicaje });
+          avisos.push(`${linea.codigo}: una caja no cabe en el furgón`);
+          abiertos.pop();
+          actual = null;
+          break;
+        }
+        actual = abrir(false);
+        continue;
+      }
+      const poner = Math.min(resto, caben);
+      agregar(actual, linea.codigo, poner, linea.cubicaje);
+      resto -= poner;
+      if (resto > 0) actual = null;
+    }
+  }
+
+  const ya = settings.yaArmados ?? 0;
+  const dias = (settings.dias ?? []).filter((d) => d.trim() !== '');
+  const max = settings.maxPorDia;
+  const asigna = dias.length > 0 && max != null && Number.isFinite(max) && max > 0;
+  const cupo = asigna ? dias.length * (max as number) : 0;
+  const furgones: AgruparFurgon[] = abiertos.map((f, i) => {
+    const idx = ya + i;
+    return {
+      no: idx + 1,
+      dia: asigna && idx < cupo ? dias[Math.floor(idx / (max as number))] : null,
+      dedicado: f.dedicado,
+      lineas: f.lineas,
+      totalCajas: f.totalCajas,
+      totalM3: f.totalM3,
+    };
+  });
+  const sinDia = furgones.filter((f) => f.dia === null).length;
+  if (asigna && sinDia > 0) {
+    avisos.push(
+      `${sinDia} furgones exceden el cupo semanal (${dias.length} días × ${max}/día)`,
+    );
+  }
+  const totalM3 = furgones.reduce((s, f) => s + f.totalM3, 0);
+  return { furgones, avisos, sugerido: sugeridoDe(totalM3, cap), sinSubir };
+}
+
+function normalizar(lineas: AgruparLineaIn[]): AgruparLineaIn[] {
+  const out: AgruparLineaIn[] = [];
+  const en = new Map<string, number>();
+  for (const l of lineas) {
+    if (!(l.cajas > 0) || !(l.cubicaje > 0) || !l.codigo) continue;
+    const i = en.get(l.codigo);
+    if (i == null) {
+      en.set(l.codigo, out.length);
+      out.push({ codigo: l.codigo, cajas: l.cajas, cubicaje: l.cubicaje });
+    } else {
+      out[i].cajas += l.cajas;
+    }
+  }
+  return out;
+}
+
+export interface LineaCorte {
+  codigo: string;
+  cajas: number;
+  cajasPropuestas: number;
+  cubicaje: number;
+}
+
+export interface FurgonCorte {
+  numero: number;
+  dia: string | null;
+  dedicado: boolean;
+  lineas: LineaCorte[];
+}
+
+export type CorteResult =
+  | { ok: true; furgones: FurgonCorte[] }
+  | { ok: false; error: string };
+
+/** El código sigue en el furgón siguiente. Las cajas de este furgón cambian y el complemento queda en el otro. La suma de los dos no se mueve. */
+export function aplicarCorte(
+  furgones: FurgonCorte[],
+  numero: number,
+  codigo: string,
+  cajas: number,
+): CorteResult {
+  const este = furgones.find((f) => f.numero === numero);
+  const sig = furgones.find((f) => f.numero === numero + 1);
+  if (!este) return { ok: false, error: 'No está ese furgón' };
+  if (este.dedicado || sig?.dedicado) return { ok: false, error: 'Un furgón completo no se parte con otro producto' };
+  const a = este.lineas.find((l) => l.codigo === codigo);
+  const b = sig?.lineas.find((l) => l.codigo === codigo);
+  if (!a || !b) return { ok: false, error: 'Ese producto no sigue en el furgón siguiente' };
+  if (!Number.isFinite(cajas) || cajas < 0) return { ok: false, error: 'Las cajas no pueden ser negativas' };
+  const suma = a.cajas + b.cajas;
+  if (cajas > suma + 1e-9) return { ok: false, error: 'El corte no puede pasar la suma de los dos furgones' };
+  const copia = clonar(furgones);
+  const e2 = copia.find((f) => f.numero === numero)!;
+  const s2 = copia.find((f) => f.numero === numero + 1)!;
+  const la = e2.lineas.find((l) => l.codigo === codigo)!;
+  const lb = s2.lineas.find((l) => l.codigo === codigo)!;
+  la.cajas = cajas;
+  lb.cajas = suma - cajas;
+  e2.lineas = e2.lineas.filter((l) => l.cajas > 0);
+  s2.lineas = s2.lineas.filter((l) => l.cajas > 0);
+  return { ok: true, furgones: copia };
+}
+
+/** Mueve una línea suelta a otro furgón, o la saca del despacho cuando `hacia` es null. */
+export function moverLinea(
+  furgones: FurgonCorte[],
+  desde: number,
+  codigo: string,
+  hacia: number | null,
+): CorteResult {
+  const src = furgones.find((f) => f.numero === desde);
+  if (!src) return { ok: false, error: 'No está ese furgón' };
+  if (src.dedicado) return { ok: false, error: 'Un furgón completo no se mezcla' };
+  const linea = src.lineas.find((l) => l.codigo === codigo);
+  if (!linea) return { ok: false, error: 'Ese furgón no tiene el producto' };
+  if (hacia === desde) return { ok: true, furgones: clonar(furgones) };
+  const copia = clonar(furgones);
+  const src2 = copia.find((f) => f.numero === desde)!;
+  if (hacia == null) {
+    src2.lineas = src2.lineas.filter((l) => l.codigo !== codigo);
+    return { ok: true, furgones: copia };
+  }
+  const dst = copia.find((f) => f.numero === hacia);
+  if (!dst) return { ok: false, error: 'No está el furgón de destino' };
+  if (dst.dedicado) return { ok: false, error: 'Un furgón completo no se mezcla' };
+  const tomada = src2.lineas.find((l) => l.codigo === codigo)!;
+  const ya = dst.lineas.find((l) => l.codigo === codigo);
+  if (ya) {
+    ya.cajas += tomada.cajas;
+    ya.cajasPropuestas += tomada.cajasPropuestas;
+  } else {
+    dst.lineas.push({ ...tomada });
+  }
+  src2.lineas = src2.lineas.filter((l) => l.codigo !== codigo);
+  return { ok: true, furgones: copia };
+}
+
+/** Rearma desde `congelados` en adelante. Los furgones congelados quedan con sus cajas. */
+export function rearmarDesde(
+  orden: AgruparLineaIn[],
+  congelados: FurgonCorte[],
+  settings: AgruparSettings,
+): AgruparResult & { congelados: FurgonCorte[] } {
+  const puesto = new Map<string, number>();
+  for (const f of congelados) {
+    for (const l of f.lineas) puesto.set(l.codigo, (puesto.get(l.codigo) ?? 0) + l.cajas);
+  }
+  const resto: AgruparLineaIn[] = [];
+  for (const l of normalizar(orden)) {
+    const queda = l.cajas - (puesto.get(l.codigo) ?? 0);
+    if (queda > 1e-9) resto.push({ codigo: l.codigo, cajas: queda, cubicaje: l.cubicaje });
+  }
+  const ya = congelados.reduce((m, f) => Math.max(m, f.numero), 0);
+  const packed = agruparFurgones(resto, { ...settings, yaArmados: ya });
+  const m3Congelado = congelados.reduce(
+    (s, f) => s + f.lineas.reduce((a, l) => a + l.cajas * l.cubicaje, 0),
+    0,
+  );
+  const m3Nuevo = packed.furgones.reduce((s, f) => s + f.totalM3, 0);
+  return {
+    ...packed,
+    sugerido: sugeridoDe(m3Congelado + m3Nuevo, settings.capacidadM3),
+    congelados,
+  };
+}
+
+function clonar(furgones: FurgonCorte[]): FurgonCorte[] {
+  return furgones.map((f) => ({
+    ...f,
+    lineas: f.lineas.map((l) => ({ ...l })),
+  }));
+}
+
+export interface TrozoFurgon {
+  no: number;
+  dia: string | null;
+  dedicado: boolean;
+  cajas: number;
+  m3: number;
+  parcial: boolean;
+}
+
+export interface FurgonVista {
+  no: number;
+  dia: string | null;
+  dedicado: boolean;
+  lineas: { codigo: string; cajas: number; cubicaje: number }[];
+}
+
+export function trozosPorCodigo(furgones: FurgonVista[]): Map<string, TrozoFurgon[]> {
+  const cuentas = new Map<string, number>();
+  for (const f of furgones) {
+    for (const l of f.lineas) cuentas.set(l.codigo, (cuentas.get(l.codigo) ?? 0) + 1);
+  }
+  const map = new Map<string, TrozoFurgon[]>();
+  for (const f of furgones) {
+    for (const l of f.lineas) {
+      const arr = map.get(l.codigo) ?? [];
+      arr.push({
+        no: f.no,
+        dia: f.dia,
+        dedicado: f.dedicado,
+        cajas: l.cajas,
+        m3: l.cajas * l.cubicaje,
+        parcial: (cuentas.get(l.codigo) ?? 0) > 1,
+      });
+      map.set(l.codigo, arr);
+    }
+  }
+  return map;
+}
+
+export type VistaFurgon<T> =
+  | { tipo: 'banda'; no: number; dia: string | null; totalM3: number; totalCajas: number; dedicado: boolean }
+  | { tipo: 'fila'; row: T; trozos: TrozoFurgon[] }
+  | { tipo: 'titulo'; texto: string };
+
+/** El orden de `rows`, con una banda cada vez que cambia el primer furgón del producto. */
+export function vistaEnOrden<T extends { cod: string }>(rows: T[], furgones: FurgonVista[]): VistaFurgon<T>[] {
+  const trozos = trozosPorCodigo(furgones);
+  const porNo = indiceFurgones(furgones);
+  const out: VistaFurgon<T>[] = [];
+  let ultimo: number | null = null;
+  for (const row of rows) {
+    const t = trozos.get(row.cod) ?? [];
+    const no = t[0]?.no ?? null;
+    if (no != null && no !== ultimo) {
+      out.push(bandaDe(porNo.get(no)!));
+      ultimo = no;
+    }
+    out.push({ tipo: 'fila', row, trozos: t });
+  }
+  return out;
+}
+
+/** Bandas de furgón, y al final lo que no subió. Un código partido aparece una vez en cada furgón. */
+export function vistaAgrupada<T extends { cod: string }>(rows: T[], furgones: FurgonVista[]): VistaFurgon<T>[] {
+  const trozos = trozosPorCodigo(furgones);
+  const porCod = new Map(rows.map((r) => [r.cod, r]));
+  const out: VistaFurgon<T>[] = [];
+  const subidos = new Set<string>();
+  for (const f of furgones) {
+    out.push(bandaDe(f));
+    for (const l of f.lineas) {
+      const row = porCod.get(l.codigo);
+      if (!row) continue;
+      subidos.add(l.codigo);
+      const deEste = (trozos.get(l.codigo) ?? []).filter((t) => t.no === f.no);
+      out.push({ tipo: 'fila', row, trozos: deEste });
+    }
+  }
+  const sueltos = rows.filter((r) => !subidos.has(r.cod));
+  if (sueltos.length > 0) {
+    out.push({ tipo: 'titulo', texto: 'Sin despacho' });
+    for (const row of sueltos) out.push({ tipo: 'fila', row, trozos: [] });
+  }
+  return out;
+}
+
+function indiceFurgones(furgones: FurgonVista[]): Map<number, FurgonVista & { totalM3: number; totalCajas: number }> {
+  const map = new Map<number, FurgonVista & { totalM3: number; totalCajas: number }>();
+  for (const f of furgones) {
+    map.set(f.no, {
+      ...f,
+      totalCajas: f.lineas.reduce((s, l) => s + l.cajas, 0),
+      totalM3: f.lineas.reduce((s, l) => s + l.cajas * l.cubicaje, 0),
+    });
+  }
+  return map;
+}
+
+function bandaDe(f: FurgonVista & { totalM3?: number; totalCajas?: number }): { tipo: 'banda'; no: number; dia: string | null; totalM3: number; totalCajas: number; dedicado: boolean } {
+  const totalCajas = f.totalCajas ?? f.lineas.reduce((s, l) => s + l.cajas, 0);
+  const totalM3 = f.totalM3 ?? f.lineas.reduce((s, l) => s + l.cajas * l.cubicaje, 0);
+  return { tipo: 'banda', no: f.no, dia: f.dia, totalM3, totalCajas, dedicado: f.dedicado };
+}

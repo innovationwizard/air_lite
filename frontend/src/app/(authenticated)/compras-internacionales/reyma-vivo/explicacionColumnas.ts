@@ -249,6 +249,16 @@ export const EXPLICACIONES = {
     { nombre: 'Cajas a despachar', cuenta: 'Las de esta fila, ya con el corte del furgón completo si aplica.' },
     { nombre: 'Cubicaje', cuenta: 'Metros cúbicos por caja.' },
   ]),
+  'mrp.furgon': calculo(
+    'Furgón',
+    'Se recorre esta tabla de arriba hacia abajo. Cada producto con cajas entra hasta llenar la capacidad. Lo que no cabe abre el furgón siguiente.',
+    [
+      { nombre: 'Orden', cuenta: 'El de esta tabla: menor cobertura primero. Una fila sin cajas no ocupa espacio.' },
+      { nombre: 'Capacidad', cuenta: 'La de la semana guardada de este jueves, o la del modelo si la semana todavía no está armada.' },
+      { nombre: 'Parcial', cuenta: 'El mismo código sigue en el furgón siguiente. La celda lista las cajas de cada uno.' },
+      { nombre: 'Solo', cuenta: 'Cada código de la lista de furgón completo viaja en furgones de parte entera de capacidad ÷ cubicaje, sin mezclarse. Lo que no completa otro furgón queda fuera.' },
+    ],
+  ),
 
   'regional.inv': dato(
     'Inv. bodega',
