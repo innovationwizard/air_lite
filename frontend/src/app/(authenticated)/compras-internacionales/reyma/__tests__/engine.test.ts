@@ -4,7 +4,7 @@
  * written by docs/inventarios/extract_reyma_replica.py — 2,752 cells, keyed
  * (sheet, key, field). Zero unexplained mismatches ship.
  */
-import { parityMap, xround, xfloorSig, estadoMatches, type ReymaData } from '../engine';
+import { parityMap, xround, xfloorSig, estadoMatches, sumarTransitoConfirmado, modeloDerived, type ModeloRow, type ReymaData } from '../engine';
 import rawData from '../data.json';
 import rawFixture from './fixtures/parity_reyma_20260804.json';
 
@@ -89,7 +89,34 @@ describe('Excel semantics helpers', () => {
     expect(estadoMatches('EN TRÁNSITO PETÉN', 'transito')).toBe(true);
     expect(estadoMatches('RECIBIDO ZACAPA', 'recibido')).toBe(true);
     expect(estadoMatches('ENTREGA DIRECTA', 'entrega')).toBe(true);
+    expect(estadoMatches('EN TRÁNSITO CONFIRMADO', 'transito')).toBe(true);
     expect(estadoMatches('RECIBIDO', 'transito')).toBe(false);
     expect(estadoMatches(null, 'recibido')).toBe(false);
+  });
+
+  it('confirmed transit sums October and November facturas and leaves out a direct delivery', () => {
+    const t = sumarTransitoConfirmado([
+      { codigo: '77201000', fecha: '2026-11-23', destino: 'bodega-san-jose', cantidad: 500 },
+      { codigo: '77201000', fecha: '2026-10-29', destino: 'bodega-san-jose', cantidad: 5 },
+      { codigo: '77201000', fecha: '2026-11-23', destino: 'entrega-directa', cantidad: 36 },
+      { codigo: '77201000', fecha: '2026-12-01', destino: 'bodega-san-jose', cantidad: 100 },
+      { codigo: '77201046', fecha: '2026-11-25', destino: 'bodega-san-jose', cantidad: 666 },
+    ]);
+    expect(t.get('77201000')).toBe(505);
+    expect(t.get('77201046')).toBe(666);
+  });
+});
+
+describe('pedido óptimo', () => {
+  it('subtracts confirmed transit and unconfirmed transit separately', () => {
+    const row = {
+      cod: '77201000', clave: 'VT8XN', prodReyma: '', desc: '', cat: '',
+      cub: 0.1, precio: 1, sj: 10, z11: 0, pet: 0, zac: 0, pat: 0, psx: 0,
+      transito: 505, transitoNoConfirmado: 20, proyeccion: 100, proyOverride: false,
+      ventaPend: 0, descAniv: null,
+    } as ModeloRow;
+    const d = modeloDerived(row, new Map());
+    expect(d.t).toBe(515);
+    expect(d.u).toBe(Math.max(0, d.p + d.r - 515 - 20));
   });
 });

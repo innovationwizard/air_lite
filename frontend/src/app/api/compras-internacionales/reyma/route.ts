@@ -4,8 +4,7 @@ import { CAN_VIEW_COMPRAS_INTERNACIONALES } from '@/lib/auth/roles';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { noConfirmadoPorDestino } from './semana/store';
 import { fetchAll } from '@/lib/supabase/paginado';
-import type { ModeloRow, VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
-import { computePdfTransito, type PdfTransito } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/saldos';
+import { sumarTransitoConfirmado, type ModeloRow, type VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
 import type {
   EnlaceFactura,
   EtaConfigPayload,
@@ -20,7 +19,7 @@ import type {
   TransitoDetalle,
   VivoRow,
 } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/types';
-import { DIAS_HABILES_DEFAULT, etaCalculada, resolverEta } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/eta';
+import { DIAS_HABILES_DEFAULT } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/eta';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,8 +33,9 @@ export const dynamic = 'force-dynamic';
  *
  *  - psx (pendientes por surtir) counts ONLY rows with edad <= 8 días (rule 3);
  *    the unfiltered total is returned alongside for transparency.
- *  - transito excludes entregas directas (destino Z11, rule 6) — those are a
- *    separate visible column, exactly like Alexis' SALDOS distinguishes them.
+ *  - transito is column O: facturas of October 2026 and November 2026.
+ *    A loaded factura is EN TRÁNSITO CONFIRMADO. Entrega directa stays out.
+ *    Tránsito no confirmado is a separate field and is not added into it.
  *  - proyección default = promedio móvil of the last N complete months
  *    (N=2, Alexis: "sobre dos meses... se miraban aterrizaditos"; abierto a 3).
  *    Editable client-side; persistence lands in L3.
@@ -379,32 +379,14 @@ export async function GET(request: Request) {
       }
     }
 
-    // PDF-implied tránsito (Alexis' rule with the merged facturado source —
-    // the mail facturas run days ahead of Odoo's vendor bills; see saldos.ts).
-    // Global column only: per-bodega MRP keeps Odoo-only tránsito until the
-    // pdf destino → bodega-key mapping is confirmed with Alexis.
-    const ogForTransito = ordenGlobalRaw[0];
-    const pdfTransito = ogForTransito
-      ? computePdfTransito(
-          ogForTransito.po_name,
-          ogForTransito.mes.slice(0, 7),
-          poLineasRaw,
-          transito.map((t) => ({ po_name: t.po_name, codigo: t.codigo, cantidad_pendiente: t.cantidad_pendiente })),
-          // Tres fechas, a propósito: `eta` es la EFECTIVA (manual > calculada,
-          // Lote 1) para que el tránsito muestre la fecha buena aunque nadie la
-          // haya tecleado; `etaManual` y `etaCalculada` la desarman para poder
-          // mostrarlas lado a lado (decisión 2026-08-25).
-          facturasPdfRaw.map((f) => ({
-            folioFiscal: f.folio_fiscal, factura: f.factura, guia: f.guia, destino: f.destino,
-            fecha: f.fecha,
-            eta: resolverEta({ fecha: f.fecha, destino: f.destino, eta: f.eta }, etaConfig).fecha,
-            etaManual: f.eta,
-            etaCalculada: etaCalculada({ fecha: f.fecha, destino: f.destino }, etaConfig),
-            codigo: f.codigo, clave: f.clave,
-            cantidad: f.cantidad, precioUnit: f.precio_unit,
-          })),
-        )
-      : new Map<string, PdfTransito>();
+    // Column O: facturas of October and November. A loaded factura is
+    // EN TRÁNSITO CONFIRMADO. Entrega directa is a different estado.
+    const transitoConfirmado = sumarTransitoConfirmado(facturasPdfRaw.map((f) => ({
+      codigo: f.codigo,
+      fecha: f.fecha,
+      destino: f.destino,
+      cantidad: Number(f.cantidad),
+    })));
 
     const sinFactura = await noConfirmadoPorDestino(service);
     const sinFacturaSj = sinFactura.get('bodega-san-jose') ?? new Map<string, number>();
@@ -432,7 +414,7 @@ export async function GET(request: Request) {
         zac: st['ZAC'] ?? 0,
         pat: st['PAT'] ?? 0,
         psx: psxContada.get(p.codigo) ?? 0,
-        transito: (transitoNormal.get(p.codigo) ?? 0) + (pdfTransito.get(p.codigo)?.cantidad ?? 0),
+        transito: transitoConfirmado.get(p.codigo) ?? 0,
         transitoNoConfirmado: sinFacturaSj.get(p.codigo) ?? 0,
         semanasObjetivo: cobertura.get(p.codigo),
         proyeccion: tieneOverride ? (ov.cajas as number) : proyeccionDefault(p.codigo),
@@ -475,23 +457,6 @@ export async function GET(request: Request) {
         notaAutor: nota?.autor ?? null,
       };
     });
-    // Synthetic detail rows for the PDF-implied tránsito, so the Datos tab
-    // shows provenance (which cajas come from mail facturas not yet in Odoo).
-    for (const [codigo, t] of pdfTransito) {
-      transitoDetalle.push({
-        codigo,
-        poName: `${ogForTransito!.po_name} · facturas PDF`,
-        fechaPlaneada: null,
-        cantidad: t.cantidad,
-        destino: t.destinos.join(', ') || null,
-        esEntregaDirecta: false,
-        esFechaPasada: false,
-        eta: t.etaManual,
-        etaCalculada: t.etaCalculada,
-        nota: 'Facturado en PDF del proveedor, aún no registrado en Odoo',
-        notaAutor: null,
-      });
-    }
 
     const ncRow = ncRaw[0];
     const ncConfig: NcConfig = ncRow

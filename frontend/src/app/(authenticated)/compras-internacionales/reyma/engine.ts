@@ -48,8 +48,9 @@ export interface ModeloRow {
   psx: number;
   transito: number;
   /**
-   * Cajas de furgones ya enviados y todavía sin factura. Entran al neto del
-   * MRP semanal y no al pedido del mes. Ausente = 0.
+   * Cajas de furgones ya enviados y todavía sin factura. Se restan en el
+   * pedido óptimo y en el neto del MRP. No forman parte de `transito`.
+   * Ausente = 0.
    */
   transitoNoConfirmado?: number;
   /**
@@ -360,7 +361,8 @@ export function modeloDerived(
   const p = proyeccionEdit ?? row.proyeccion;
   const r = xround(p / weeksPerMonth);
   const t = n + row.transito;
-  const u = Math.max(0, xround(p + r - t));
+  // Column U of the model: MAX(0, ROUND(P+R−T−V, 0)). V is tránsito no confirmado.
+  const u = Math.max(0, xround(p + r - t - (row.transitoNoConfirmado ?? 0)));
   return {
     n,
     pFormula,
@@ -384,6 +386,30 @@ export function estadoMatches(estado: string | null, kind: EstadoKind): boolean 
   if (kind === 'transito') return /TR.NSITO/.test(e); // "*TR?NSITO*"
   if (kind === 'recibido') return e.startsWith('RECIBIDO'); // "RECIBIDO*"
   return e.startsWith('ENTREGA DIRECTA'); // "ENTREGA DIRECTA*"
+}
+
+/**
+ * Column O of the model: AZ of SALDOS OCTUBRE 2026 + AZ of SALDOS NOVIEMBRE 2026.
+ * AZ is SUMIF of the guía row where ESTADO matches *TR*NSITO*.
+ * A loaded factura is that estado. Entrega directa is a different estado, so it stays out.
+ */
+export const MESES_TRANSITO_CONFIRMADO = ['2026-10', '2026-11'] as const;
+
+export const ESTADO_TRANSITO_CONFIRMADO = 'EN TRÁNSITO CONFIRMADO';
+
+export function sumarTransitoConfirmado(
+  lineas: Array<{ codigo: string; fecha: string; destino: string | null; cantidad: number }>,
+  meses: readonly string[] = MESES_TRANSITO_CONFIRMADO,
+): Map<string, number> {
+  const mesesSet = new Set(meses);
+  const out = new Map<string, number>();
+  if (!estadoMatches(ESTADO_TRANSITO_CONFIRMADO, 'transito')) return out;
+  for (const l of lineas) {
+    if (l.destino === 'entrega-directa') continue;
+    if (!mesesSet.has(l.fecha.slice(0, 7))) continue;
+    out.set(l.codigo, (out.get(l.codigo) ?? 0) + l.cantidad);
+  }
+  return out;
 }
 
 export interface SaldosDerived {

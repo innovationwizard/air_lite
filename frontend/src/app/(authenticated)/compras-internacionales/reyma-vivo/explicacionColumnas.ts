@@ -103,16 +103,20 @@ export const EXPLICACIONES = {
 
   transito: calculo(
     'Tránsito',
-    'Tránsito de Odoo hacia bodega + lo que el PDF ya facturó y Odoo todavía no tiene.',
+    'Suma de las cajas de las facturas de octubre 2026 y noviembre 2026. Si la factura existe, su estado es EN TRÁNSITO CONFIRMADO.',
     [
-      {
-        nombre: 'Odoo',
-        cuenta: 'Cajas facturadas y no recibidas que no son entrega directa.',
-      },
-      {
-        nombre: 'PDF',
-        cuenta: 'Del mes de la orden global: facturado en PDF, menos lo ya recibido de esa orden, menos el tránsito de Odoo de esa orden. Si la resta es negativa, suma cero. El PDF de una entrega directa no entra.',
-      },
+      { nombre: 'Octubre y noviembre', cuenta: 'La fecha de la factura tiene que caer en uno de esos dos meses. Esas son las dos hojas que suma la columna del modelo.' },
+      { nombre: 'Factura', cuenta: 'Cada línea cargada entra con sus cajas. No se resta lo recibido ni el tránsito de Odoo.' },
+      { nombre: 'Entrega directa', cuenta: 'No entra. Sigue en su propia columna.' },
+    ],
+  ),
+  transitoNoConfirmado: calculo(
+    'Tránsito no confirmado',
+    'Cajas de furgones ya enviados que todavía no tienen factura. No se suman a Tránsito.',
+    [
+      { nombre: 'Qué entra', cuenta: 'La semana está enviada, el furgón está enviado o editado, no tiene factura, y el destino no es entrega directa.' },
+      { nombre: 'San José', cuenta: 'Esta columna, en el modelo y en el MRP semanal, es el destino San José.' },
+      { nombre: 'Pedido', cuenta: 'Se resta en el pedido óptimo, aparte del tránsito confirmado.' },
     ],
   ),
 
@@ -157,12 +161,13 @@ export const EXPLICACIONES = {
 
   'modelo.pedidoOptimo': calculo(
     'Pedido Óptimo',
-    'max(0, redondeo(Proyección + Stock de seguridad − Inventario disponible − Tránsito)).',
+    'max(0, redondeo(Proyección + Stock de seguridad − Inventario disponible − Tránsito − Tránsito no confirmado)).',
     [
       { nombre: 'Proyección', cuenta: 'La efectiva de esta fila.' },
       { nombre: 'Stock de seguridad', cuenta: 'Una semana de esa proyección. Se suma.' },
       { nombre: 'Inventario disponible', cuenta: 'Se resta. Es el de las cuatro bodegas más patios, ya neto de PxS.' },
-      { nombre: 'Tránsito', cuenta: 'Se resta. La entrega directa no se resta.' },
+      { nombre: 'Tránsito', cuenta: 'Se resta. Es el tránsito confirmado. La entrega directa no se resta.' },
+      { nombre: 'Tránsito no confirmado', cuenta: 'Se resta aparte. No está dentro de Tránsito.' },
       { nombre: 'Piso', cuenta: 'Si la cuenta da negativo, el pedido es cero.' },
     ],
   ),
@@ -196,9 +201,10 @@ export const EXPLICACIONES = {
       },
     ],
   ),
-  'mrp.invNeto': calculo('Inv Neto', 'Inv. Disp. Bodega + Tránsito.', [
+  'mrp.invNeto': calculo('Inv Neto', 'Inv. Disp. Bodega + Tránsito + Tránsito no confirmado.', [
     { nombre: 'Inv. Disp. Bodega', cuenta: 'San José + Patios − PxS.' },
-    { nombre: 'Tránsito', cuenta: 'El mismo tránsito de la columna de al lado, sin la entrega directa.' },
+    { nombre: 'Tránsito', cuenta: 'El tránsito confirmado de la columna de al lado. La entrega directa no entra.' },
+    { nombre: 'Tránsito no confirmado', cuenta: 'La columna siguiente. Furgones enviados sin factura, destino San José.' },
   ]),
   'mrp.ventaSem': calculo('Venta Sem.', 'Redondeo de Promedio mensual ÷ 4.2857.', [
     { nombre: 'Promedio mensual', cuenta: 'La proyección del Modelo, corrección incluida.' },
@@ -217,7 +223,7 @@ export const EXPLICACIONES = {
     'Nivel (sem)',
     'Inventario neto ÷ Venta semanal, redondeado a 2 decimales.',
     [
-      { nombre: 'Inventario neto', cuenta: 'Inv. Disp. Bodega + Tránsito.' },
+      { nombre: 'Inventario neto', cuenta: 'Inv. Disp. Bodega + Tránsito + Tránsito no confirmado.' },
       { nombre: 'Venta semanal', cuenta: 'El divisor.' },
       {
         nombre: 'Sin venta',
