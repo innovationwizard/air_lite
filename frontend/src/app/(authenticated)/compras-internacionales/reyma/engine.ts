@@ -397,16 +397,21 @@ export const MESES_TRANSITO_CONFIRMADO = ['2026-10', '2026-11'] as const;
 
 export const ESTADO_TRANSITO_CONFIRMADO = 'EN TRÁNSITO CONFIRMADO';
 
+export function lineasTransitoConfirmado<T extends { codigo: string; fecha: string; destino: string | null; cantidad: number }>(
+  lineas: T[],
+  meses: readonly string[] = MESES_TRANSITO_CONFIRMADO,
+): T[] {
+  if (!estadoMatches(ESTADO_TRANSITO_CONFIRMADO, 'transito')) return [];
+  const mesesSet = new Set(meses);
+  return lineas.filter((l) => l.destino !== 'entrega-directa' && mesesSet.has(l.fecha.slice(0, 7)));
+}
+
 export function sumarTransitoConfirmado(
   lineas: Array<{ codigo: string; fecha: string; destino: string | null; cantidad: number }>,
   meses: readonly string[] = MESES_TRANSITO_CONFIRMADO,
 ): Map<string, number> {
-  const mesesSet = new Set(meses);
   const out = new Map<string, number>();
-  if (!estadoMatches(ESTADO_TRANSITO_CONFIRMADO, 'transito')) return out;
-  for (const l of lineas) {
-    if (l.destino === 'entrega-directa') continue;
-    if (!mesesSet.has(l.fecha.slice(0, 7))) continue;
+  for (const l of lineasTransitoConfirmado(lineas, meses)) {
     out.set(l.codigo, (out.get(l.codigo) ?? 0) + l.cantidad);
   }
   return out;

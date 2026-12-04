@@ -389,9 +389,9 @@ export async function GET(request: Request) {
     })));
 
     const sinFactura = await noConfirmadoPorDestino(service);
-    const sinFacturaSj = sinFactura.get('bodega-san-jose') ?? new Map<string, number>();
-    const sinFacturaPet = sinFactura.get('bodega-peten') ?? new Map<string, number>();
-    const sinFacturaZac = sinFactura.get('bodega-zacapa') ?? new Map<string, number>();
+    const sinFacturaSj = sinFactura.porDestino.get('bodega-san-jose') ?? new Map<string, number>();
+    const sinFacturaPet = sinFactura.porDestino.get('bodega-peten') ?? new Map<string, number>();
+    const sinFacturaZac = sinFactura.porDestino.get('bodega-zacapa') ?? new Map<string, number>();
     const cobertura = new Map<string, number>();
     const { data: cobRows } = await service.from('reyma_cobertura_override').select('codigo, semanas');
     for (const c of cobRows ?? []) cobertura.set(c.codigo, Number(c.semanas));
@@ -569,6 +569,7 @@ export async function GET(request: Request) {
       ultimoPedido,
       ordenGlobal,
       facturasPdf,
+      transitoNoConfirmadoLineas: sinFactura.lineas,
       enlacesFactura,
       etaConfig,
     };

@@ -28,6 +28,7 @@ import {
   type TrozoFurgon,
 } from './agruparFurgones';
 import { juevesDeLaSemana } from './semana';
+import { CeldaInfoTransito, filasTransitoConfirmado, filasTransitoNoConfirmado } from './TransitoInfo';
 import type { EnlaceFactura, ReymaVivoPayload, VivoRow } from './types';
 import { computeSaldos, conVolumen, type VolumenRow } from './saldos';
 import { conciliar, type Enlace, type Excepcion } from './conciliacion';
@@ -623,7 +624,9 @@ function TabModelo({
               <ThCol id="pxs" align="right">PxS (≤8d)</ThCol>
               <ThCol id="modelo.invDisp" align="right">Inv. Disp.</ThCol>
               <ThCol id="transito" align="right">Tránsito</ThCol>
+              <th className="w-5 px-0" />
               <ThCol id="transitoNoConfirmado" align="right">Tránsito no conf.</ThCol>
+              <th className="w-5 px-0" />
               <ThCol id="entregaDirecta" align="right">Ent. Directa</ThCol>
               <ThCol id="proyeccion" align="right">Proyección</ThCol>
               <ThCol id="modelo.stockSeg" align="right">Stock Seg.</ThCol>
@@ -636,7 +639,7 @@ function TabModelo({
               const header =
                 agrupar && r.cat !== lastCat ? (
                   <tr key={`h-${r.cat}`} className="bg-emerald-50">
-                    <td className={`${TD} font-semibold text-emerald-800`} colSpan={19}>
+                    <td className={`${TD} font-semibold text-emerald-800`} colSpan={21}>
                       {r.cat} · {visibles.filter((x) => x.row.cat === r.cat).length} productos ·{' '}
                       {qty(visibles.filter((x) => x.row.cat === r.cat).reduce((a, x) => a + x.d.u, 0))} cajas pedido ·{' '}
                       {m3(visibles.filter((x) => x.row.cat === r.cat).reduce((a, x) => a + x.d.v, 0))} m³
@@ -687,7 +690,9 @@ function TabModelo({
                 </td>
                 <td className={`${TDR} font-medium ${d.n < 0 ? 'text-red-600' : ''}`}>{qty(d.n)}</td>
                 <td className={TDR}>{qty(r.transito)}</td>
+                <CeldaInfoTransito titulo={`Tránsito confirmado · ${r.clave || r.cod}`} filas={filasTransitoConfirmado(payload.facturasPdf, r.cod)} />
                 <td className={TDR}>{r.transitoNoConfirmado ? qty(r.transitoNoConfirmado) : ''}</td>
+                <CeldaInfoTransito titulo={`Tránsito no confirmado · ${r.clave || r.cod}`} filas={filasTransitoNoConfirmado(payload.transitoNoConfirmadoLineas ?? [], r.cod)} />
                 <td className={TDR}>{r.entregaDirecta ? qty(r.entregaDirecta) : ''}</td>
                 <td className={TDR}>
                   <span className="inline-flex items-center gap-1">
@@ -962,7 +967,9 @@ function TabMrp({
               <ThCol id="descripcion">Descripción</ThCol>
               <ThCol id="mrp.invDispBodega" align="right">Inv Disp Bodega</ThCol>
               <ThCol id="transito" align="right">Tránsito</ThCol>
+              <th className="w-5 px-0" />
               <ThCol id="transitoNoConfirmado" align="right">Tránsito no conf.</ThCol>
+              <th className="w-5 px-0" />
               <ThCol id="mrp.invNeto" align="right">Inv Neto</ThCol>
               <ThCol id="mrp.promMensual" align="right">Prom Mensual</ThCol>
               <ThCol id="mrp.ventaSem" align="right">Venta Sem.</ThCol>
@@ -979,7 +986,7 @@ function TabMrp({
               if (item.tipo === 'banda') {
                 return (
                   <tr key={`b-${item.no}-${i}`} className="border-t border-slate-300 bg-slate-100">
-                    <td className="px-2 py-1.5 font-semibold text-slate-800" colSpan={17}>
+                    <td className="px-2 py-1.5 font-semibold text-slate-800" colSpan={19}>
                       Furgón {item.no}{item.dia ? ` · ${item.dia}` : ''}{item.dedicado ? ' · solo' : ''}
                       {' · '}{m3(item.totalM3)} m³ · {qty(item.totalCajas)} cajas
                     </td>
@@ -989,7 +996,7 @@ function TabMrp({
               if (item.tipo === 'titulo') {
                 return (
                   <tr key={`t-${i}`} className="border-t border-amber-200 bg-amber-50">
-                    <td className="px-2 py-1.5 font-semibold text-amber-900" colSpan={17}>{item.texto}</td>
+                    <td className="px-2 py-1.5 font-semibold text-amber-900" colSpan={19}>{item.texto}</td>
                   </tr>
                 );
               }
@@ -1012,7 +1019,9 @@ function TabMrp({
                 </td>
                 <td className={`${TDR} ${d.f < 0 ? 'text-red-600' : ''}`}>{qty(d.f)}</td>
                 <td className={TDR}>{qty(d.g)}</td>
+                <CeldaInfoTransito titulo={`Tránsito confirmado · ${d.clave || d.cod}`} filas={filasTransitoConfirmado(payload.facturasPdf, d.cod)} />
                 <td className={TDR}>{d.gNoConfirmado ? qty(d.gNoConfirmado) : ''}</td>
+                <CeldaInfoTransito titulo={`Tránsito no confirmado · ${d.clave || d.cod}`} filas={filasTransitoNoConfirmado(payload.transitoNoConfirmadoLineas ?? [], d.cod)} />
                 <td className={`${TDR} font-medium ${d.h < 0 ? 'text-red-600' : ''}`}>{qty(d.h)}</td>
                 <td className={TDR}>{qty(d.i)}</td>
                 <td className={TDR}>{qty(d.j)}</td>

@@ -334,28 +334,45 @@ export async function pasarFaltante(
   return { ok: true, data: null };
 }
 
+export interface LineaNoConfirmada {
+  codigo: string;
+  corte: string;
+  numero: number;
+  cajas: number;
+  destino: string;
+}
+
 export async function noConfirmadoPorDestino(
   db: SupabaseClient,
-): Promise<Map<string, Map<string, number>>> {
+): Promise<{ porDestino: Map<string, Map<string, number>>; lineas: LineaNoConfirmada[] }> {
   const porDestino = new Map<string, Map<string, number>>();
+  const lineas: LineaNoConfirmada[] = [];
   const { data, error } = await db
     .from('reyma_furgon')
-    .select('destino, estado, folio_fiscal, reyma_semana!inner(estado), reyma_furgon_linea(codigo, cajas)')
+    .select('numero, destino, estado, folio_fiscal, reyma_semana!inner(estado, corte), reyma_furgon_linea(codigo, cajas)')
     .in('estado', ['enviado', 'editado'])
     .is('folio_fiscal', null);
-  if (error || !data) return porDestino;
+  if (error || !data) return { porDestino, lineas };
   for (const row of data) {
-    const sem = row.reyma_semana as { estado?: string } | { estado?: string }[] | null;
-    const estadoSemana = Array.isArray(sem) ? sem[0]?.estado : sem?.estado;
-    if (estadoSemana !== 'enviada') continue;
+    const sem = row.reyma_semana as { estado?: string; corte?: string } | { estado?: string; corte?: string }[] | null;
+    const semana = Array.isArray(sem) ? sem[0] : sem;
+    if (semana?.estado !== 'enviada') continue;
     if (row.destino === DESTINO_DIRECTA) continue;
     const mapa = porDestino.get(row.destino) ?? new Map<string, number>();
     for (const l of (row.reyma_furgon_linea ?? []) as { codigo: string; cajas: number }[]) {
-      mapa.set(l.codigo, (mapa.get(l.codigo) ?? 0) + Number(l.cajas));
+      const cajas = Number(l.cajas);
+      mapa.set(l.codigo, (mapa.get(l.codigo) ?? 0) + cajas);
+      lineas.push({
+        codigo: l.codigo,
+        corte: String(semana.corte ?? '').slice(0, 10),
+        numero: Number(row.numero),
+        cajas,
+        destino: row.destino,
+      });
     }
     porDestino.set(row.destino, mapa);
   }
-  return porDestino;
+  return { porDestino, lineas };
 }
 
 export async function leerSolos(

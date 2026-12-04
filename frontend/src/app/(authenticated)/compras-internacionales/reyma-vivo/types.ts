@@ -206,6 +206,17 @@ export interface ReymaVivoPayload {
   /** C7/L4: facturas capturadas de los PDFs del proveedor (fuente adelantada). */
   facturasPdf: FacturaPdfLinea[];
   /**
+   * Furgones enviados sin factura que componen Tránsito no confirmado.
+   * La columna del modelo suma sólo destino San José.
+   */
+  transitoNoConfirmadoLineas: {
+    codigo: string;
+    corte: string;
+    numero: number;
+    cajas: number;
+    destino: string;
+  }[];
+  /**
    * N14: enlaces vigentes de conciliación. `computeSaldos` los usa para no
    * contar dos veces la misma factura; la cola de excepciones se calcula en el
    * cliente con el mismo motor puro.
