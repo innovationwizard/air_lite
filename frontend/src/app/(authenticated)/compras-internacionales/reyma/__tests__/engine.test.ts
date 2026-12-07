@@ -94,15 +94,15 @@ describe('Excel semantics helpers', () => {
     expect(estadoMatches(null, 'recibido')).toBe(false);
   });
 
-  it('confirmed transit sums October and November facturas and leaves out a direct delivery', () => {
+  it('confirmed transit sums every loaded factura and leaves out a direct delivery', () => {
     const t = sumarTransitoConfirmado([
       { codigo: '77201000', fecha: '2026-11-23', destino: 'bodega-san-jose', cantidad: 500 },
       { codigo: '77201000', fecha: '2026-10-29', destino: 'bodega-san-jose', cantidad: 5 },
       { codigo: '77201000', fecha: '2026-11-23', destino: 'entrega-directa', cantidad: 36 },
       { codigo: '77201000', fecha: '2026-12-01', destino: 'bodega-san-jose', cantidad: 100 },
-      { codigo: '77201046', fecha: '2026-11-25', destino: 'bodega-san-jose', cantidad: 666 },
+      { codigo: '77201046', fecha: '2027-01-04', destino: 'bodega-san-jose', cantidad: 666 },
     ]);
-    expect(t.get('77201000')).toBe(505);
+    expect(t.get('77201000')).toBe(605);
     expect(t.get('77201046')).toBe(666);
   });
 });

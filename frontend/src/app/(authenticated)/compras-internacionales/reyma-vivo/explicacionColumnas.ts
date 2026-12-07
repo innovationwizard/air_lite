@@ -103,10 +103,9 @@ export const EXPLICACIONES = {
 
   transito: calculo(
     'Tránsito',
-    'Suma de las cajas de las facturas de octubre 2026 y noviembre 2026. Si la factura existe, su estado es EN TRÁNSITO CONFIRMADO.',
+    'Suma de las cajas de cada factura cargada. Si la factura existe, su estado es EN TRÁNSITO CONFIRMADO, sea cual sea el mes impreso en ella.',
     [
-      { nombre: 'Octubre y noviembre', cuenta: 'La fecha de la factura tiene que caer en uno de esos dos meses. Esas son las dos hojas que suma la columna del modelo.' },
-      { nombre: 'Factura', cuenta: 'Cada línea cargada entra con sus cajas. No se resta lo recibido ni el tránsito de Odoo.' },
+      { nombre: 'Factura', cuenta: 'Cada línea cargada entra con sus cajas. No se resta lo recibido ni el tránsito de Odoo. El mes de la factura no la deja fuera.' },
       { nombre: 'Entrega directa', cuenta: 'No entra. Sigue en su propia columna.' },
     ],
   ),

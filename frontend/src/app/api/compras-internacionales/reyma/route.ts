@@ -33,8 +33,8 @@ export const dynamic = 'force-dynamic';
  *
  *  - psx (pendientes por surtir) counts ONLY rows with edad <= 8 días (rule 3);
  *    the unfiltered total is returned alongside for transparency.
- *  - transito is column O: facturas of October 2026 and November 2026.
- *    A loaded factura is EN TRÁNSITO CONFIRMADO. Entrega directa stays out.
+ *  - transito is every loaded factura. A loaded factura is EN TRÁNSITO CONFIRMADO
+ *    in whatever month it is dated. Entrega directa stays out.
  *    Tránsito no confirmado is a separate field and is not added into it.
  *  - proyección default = promedio móvil of the last N complete months
  *    (N=2, Alexis: "sobre dos meses... se miraban aterrizaditos"; abierto a 3).
@@ -379,8 +379,8 @@ export async function GET(request: Request) {
       }
     }
 
-    // Column O: facturas of October and November. A loaded factura is
-    // EN TRÁNSITO CONFIRMADO. Entrega directa is a different estado.
+    // A loaded factura is EN TRÁNSITO CONFIRMADO, dated in any month.
+    // Entrega directa is a different estado.
     const transitoConfirmado = sumarTransitoConfirmado(facturasPdfRaw.map((f) => ({
       codigo: f.codigo,
       fecha: f.fecha,

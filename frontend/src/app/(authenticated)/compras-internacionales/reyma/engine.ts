@@ -389,29 +389,23 @@ export function estadoMatches(estado: string | null, kind: EstadoKind): boolean 
 }
 
 /**
- * Column O of the model: AZ of SALDOS OCTUBRE 2026 + AZ of SALDOS NOVIEMBRE 2026.
- * AZ is SUMIF of the guía row where ESTADO matches *TR*NSITO*.
- * A loaded factura is that estado. Entrega directa is a different estado, so it stays out.
+ * A loaded factura is EN TRÁNSITO CONFIRMADO, in whatever month it is dated.
+ * Entrega directa is a different estado, so it stays out.
  */
-export const MESES_TRANSITO_CONFIRMADO = ['2026-10', '2026-11'] as const;
-
 export const ESTADO_TRANSITO_CONFIRMADO = 'EN TRÁNSITO CONFIRMADO';
 
 export function lineasTransitoConfirmado<T extends { codigo: string; fecha: string; destino: string | null; cantidad: number }>(
   lineas: T[],
-  meses: readonly string[] = MESES_TRANSITO_CONFIRMADO,
 ): T[] {
   if (!estadoMatches(ESTADO_TRANSITO_CONFIRMADO, 'transito')) return [];
-  const mesesSet = new Set(meses);
-  return lineas.filter((l) => l.destino !== 'entrega-directa' && mesesSet.has(l.fecha.slice(0, 7)));
+  return lineas.filter((l) => l.destino !== 'entrega-directa');
 }
 
 export function sumarTransitoConfirmado(
   lineas: Array<{ codigo: string; fecha: string; destino: string | null; cantidad: number }>,
-  meses: readonly string[] = MESES_TRANSITO_CONFIRMADO,
 ): Map<string, number> {
   const out = new Map<string, number>();
-  for (const l of lineasTransitoConfirmado(lineas, meses)) {
+  for (const l of lineasTransitoConfirmado(lineas)) {
     out.set(l.codigo, (out.get(l.codigo) ?? 0) + l.cantidad);
   }
   return out;
