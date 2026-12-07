@@ -315,6 +315,8 @@ it('quien sólo lee elige un canal y ve la tabla sin editar', async () => {
   await user.selectOptions(screen.getByRole('combobox'), 'supermercados');
   await waitFor(() => expect(screen.getByText('77205190')).toBeInTheDocument());
   expect(screen.queryByLabelText(/Voy a pedir/)).not.toBeInTheDocument();
+  expect(screen.getByText('Lo que pidió')).toBeInTheDocument();
+  expect(screen.getByTestId('pedido-canal')).toHaveTextContent('500');
   expect(screen.queryByText(/Tomar las/)).not.toBeInTheDocument();
   expect(within(screen.getByRole('table')).getByText('normalmente 1,502–2,497')).toBeInTheDocument();
 });

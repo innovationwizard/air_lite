@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MOTIVOS, esBase, etiquetaMes, type Motivo } from '@/lib/comercial/forecast';
 import type { BloqueoResumen } from './types';
 import { ExportarForecast } from './ExportarForecast';
@@ -181,8 +181,14 @@ export function TablaRecomendacion({ area, mes, soloLectura, onCambio, bloqueo =
   const [filtroCategoria, setFiltroCategoria] = useState('');
   // «Modificados»: only rows whose saved number is the leader's own (server-side).
   const [soloModificados, setSoloModificados] = useState(false);
+  // Whichever load started last is the only one allowed to paint. The
+  // historial of one channel (and Compras' plan for its bodega) is slow
+  // enough that switching Petén ← Zacapa lets the previous response land
+  // after the new one: the selector says Petén and the table is Zacapa.
+  const cargaId = useRef(0);
 
   const cargar = useCallback(async () => {
+    const id = ++cargaId.current;
     setError(null);
     try {
       const extra = [
@@ -193,9 +199,12 @@ export function TablaRecomendacion({ area, mes, soloLectura, onCambio, bloqueo =
       ].join('');
       const r = await fetch(`/api/comercial/historial?area=${encodeURIComponent(area)}&mes=${encodeURIComponent(mes)}${extra}`);
       const j = await r.json();
+      if (id !== cargaId.current) return;
       if (!r.ok) throw new Error(j.error ?? 'No se pudo cargar el historial');
+      if (j.area?.slug && j.area.slug !== area) return;
       setH(j);
     } catch (e) {
+      if (id !== cargaId.current) return;
       setError(e instanceof Error ? e.message : 'No se pudo cargar el historial');
     }
   }, [area, mes, busquedaServidor, filtroProveedor, filtroCategoria, soloModificados]);
@@ -697,12 +706,12 @@ export function TablaRecomendacion({ area, mes, soloLectura, onCambio, bloqueo =
                   title="Promedio de los promedios de 3 y 6 meses de lo PEDIDO por tu canal; por el factor del mes donde aplica. «Normalmente» es el rango donde cayó la realidad para códigos así de parejos.">
                 Recomendación
               </th>
-              {!soloLectura && (
-                <th className="py-2 pr-3 font-medium text-right whitespace-nowrap"
-                    title={aprobado ? 'Lo que Compras ve; ya no se cambia.' : bloqueado ? 'Bloqueado, todavía no aprobado: Compras no lo ve.' : 'Tu número. Vacío = todavía no elegiste; en gris, lo que sugiere la app.'}>
-                  {aprobado ? 'Pedido aprobado' : bloqueado ? 'Pedido bloqueado' : 'Voy a pedir'}
-                </th>
-              )}
+              <th className="py-2 pr-3 font-medium text-right whitespace-nowrap"
+                  title={soloLectura
+                    ? 'Lo que este canal guardó para el mes. Vacío = todavía no eligió; la recomendación de al lado no es un pedido.'
+                    : aprobado ? 'Lo que Compras ve; ya no se cambia.' : bloqueado ? 'Bloqueado, todavía no aprobado: Compras no lo ve.' : 'Tu número. Vacío = todavía no elegiste; en gris, lo que sugiere la app.'}>
+                {soloLectura ? 'Lo que pidió' : aprobado ? 'Pedido aprobado' : bloqueado ? 'Pedido bloqueado' : 'Voy a pedir'}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -808,8 +817,20 @@ export function TablaRecomendacion({ area, mes, soloLectura, onCambio, bloqueo =
                       </>
                     ) : <span className="text-gray-300">sin historial</span>}
                   </td>
-                  {!soloLectura && (
-                    <td className="py-2 pr-3 text-right whitespace-nowrap">
+                  <td className="py-2 pr-3 text-right whitespace-nowrap">
+                    {soloLectura ? (
+                      f.capturado
+                        ? (
+                          <span data-testid="pedido-canal">
+                            <span className="text-gray-800 tabular-nums">{n(f.capturado.quantity)}</span>
+                            <span className="block text-[10px] text-gray-400">
+                              {MOTIVOS.find((m) => m.valor === f.capturado!.motivo)?.etiqueta}
+                            </span>
+                          </span>
+                        )
+                        : <span className="text-gray-300" title="Este canal no guardó un número para este código">—</span>
+                    ) : (
+                      <>
                       <input
                         type="number" min={0} value={valor} disabled={!editable}
                         placeholder={sugerenciaDe(f)}
@@ -843,8 +864,9 @@ export function TablaRecomendacion({ area, mes, soloLectura, onCambio, bloqueo =
                         }
                         return null;
                       })()}
+                      </>
+                    )}
                     </td>
-                  )}
                 </tr>
               );
             })}
@@ -852,7 +874,8 @@ export function TablaRecomendacion({ area, mes, soloLectura, onCambio, bloqueo =
         </table>
       </div>
       <p className="text-xs text-gray-500">
-        Se muestran {TOP_N} códigos como máximo; buscá arriba para llegar a cualquier otro de tu canal. Dejá la caja vacía (o 0) para no pedir un código.
+        Se muestran {TOP_N} códigos como máximo; buscá arriba para llegar a cualquier otro de tu canal.
+        {!soloLectura && ' Dejá la caja vacía (o 0) para no pedir un código.'}
       </p>
     </section>
   );
