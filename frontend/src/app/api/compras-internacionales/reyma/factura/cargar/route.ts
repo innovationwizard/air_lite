@@ -263,28 +263,35 @@ function notaDeConversion(autorPreview: string): string {
  * facturas mandó; el correlativo `G-nnn` es lo que delata una que se perdió
  * (pasó con G-226 y con G-230).
  */
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await withReadAuth();
   if (auth instanceof Response) return auth;
 
+  const guia = new URL(request.url).searchParams.get('guia')?.trim() ?? '';
+  if (guia) return verFactura(guia);
+
   const { createServerSupabaseClient } = await import('@/lib/supabase/server');
   const service = await createServerSupabaseClient();
+  const { fetchAll } = await import('@/lib/supabase/paginado');
 
-  const { data, error } = await service
-    .from('reyma_facturas_pdf')
-    .select('guia, factura, destino, fecha, eta, cantidad, created_at')
-    .order('fecha', { ascending: false })
-    .limit(2000);
-  if (error) {
+  let data: { guia: string; factura: string; destino: string | null; fecha: string; eta: string | null; cantidad: number; created_at: string }[];
+  try {
+    data = await fetchAll(() =>
+      service.from('reyma_facturas_pdf')
+        .select('id, guia, factura, destino, fecha, eta, cantidad, created_at'),
+      'id');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'No se pudieron leer las facturas';
     console.error('[reyma/factura/cargar] GET:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 
   const porGuia = new Map<string, {
     guia: string; factura: string; destino: string | null; fecha: string;
     eta: string | null; lineas: number; cajas: number; cargadaEl: string;
   }>();
-  for (const f of data ?? []) {
+  for (const f of data) {
+    if (!f.guia) continue;
     const g = porGuia.get(f.guia);
     if (g) {
       g.lineas += 1;
@@ -300,8 +307,6 @@ export async function GET() {
 
   const facturas = [...porGuia.values()].sort((a, b) => b.guia.localeCompare(a.guia));
 
-  // Huecos en el correlativo: 'G-236-2026' → 236. Sólo dentro del rango que ya
-  // existe — no se inventa que falte lo que todavía no salió de fábrica.
   const numeros = facturas
     .map((f) => Number(/^G-(\d+)-/.exec(f.guia)?.[1] ?? NaN))
     .filter((n) => Number.isFinite(n))
@@ -312,10 +317,53 @@ export async function GET() {
   }
 
   return NextResponse.json({
-    facturas: facturas.slice(0, 40),
+    facturas,
     total: facturas.length,
     serie: numeros.length > 0
       ? { desde: `G-${numeros[0]}`, hasta: `G-${numeros[numeros.length - 1]}`, huecos }
       : null,
+  });
+}
+
+/** Lo que la app guardó de una factura, y una URL corta al PDF original. */
+async function verFactura(guia: string) {
+  const { createServiceRoleClient } = await import('@/lib/supabase/server');
+  const service = createServiceRoleClient();
+  const { data, error } = await service
+    .from('reyma_facturas_pdf')
+    .select('codigo, clave, cantidad, precio_unit, destino, fecha, eta, factura, folio_fiscal, guia')
+    .eq('guia', guia);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  const lineas = data ?? [];
+  if (lineas.length === 0) return NextResponse.json({ error: 'No está esa factura' }, { status: 404 });
+
+  const { data: staging } = await service
+    .from('reyma_factura_staging')
+    .select('storage_path, created_at')
+    .eq('guia', guia)
+    .order('created_at', { ascending: false })
+    .limit(1);
+  const path = staging?.[0]?.storage_path ?? null;
+  let pdfUrl: string | null = null;
+  if (path) {
+    const firmada = await service.storage.from('reyma-facturas').createSignedUrl(path, 600);
+    pdfUrl = firmada.data?.signedUrl ?? null;
+  }
+
+  const primera = lineas[0];
+  return NextResponse.json({
+    guia,
+    factura: primera.factura,
+    folio: primera.folio_fiscal,
+    fecha: primera.fecha,
+    destino: primera.destino,
+    eta: primera.eta,
+    lineas: lineas.map((l) => ({
+      codigo: l.codigo,
+      clave: l.clave,
+      cantidad: Number(l.cantidad),
+      precioUnit: l.precio_unit == null ? null : Number(l.precio_unit),
+    })),
+    pdfUrl,
   });
 }

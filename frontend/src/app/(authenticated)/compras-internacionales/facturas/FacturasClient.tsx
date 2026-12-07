@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { DESTINOS, nombreDestino } from '@/lib/reyma/destinos';
 import { ConfirmarIdentificador, type Resuelto } from './ConfirmarIdentificador';
-import { diasHabilesDe, sumarDiasHabiles, type EtaConfig } from '../reyma-vivo/eta';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 /**
  * Carga de facturas de REYMA — la pantalla de Alexis (A12).
@@ -627,20 +627,23 @@ function TarjetaFactura({
 /* ─────────────────────────────────────────────────────────────────────────── */
 
 function SeriePanel({ serie, cargadas }: { serie: Serie | null; cargadas: FacturaCargada[] }) {
-  if (!serie) return null;
+  const [abierta, setAbierta] = useState<string | null>(null);
+  if (!serie && cargadas.length === 0) return null;
   return (
     <section className="mt-5 rounded-xl border border-slate-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-slate-700">Facturas cargadas</h2>
-      <p className="mt-1 text-[13px] text-slate-600">
-        Serie <strong>{serie.desde} → {serie.hasta}</strong>
-        {serie.huecos.length === 0
-          ? <span className="ml-1 text-emerald-700">· sin huecos ✓</span>
-          : (
-            <span className="ml-1 text-amber-700">
-              · faltan {serie.huecos.join(', ')} — ¿los mandaste?
-            </span>
-          )}
-      </p>
+      {serie && (
+        <p className="mt-1 text-[13px] text-slate-600">
+          Serie <strong>{serie.desde} → {serie.hasta}</strong>
+          {serie.huecos.length === 0
+            ? <span className="ml-1 text-emerald-700">· sin huecos ✓</span>
+            : (
+              <span className="ml-1 text-amber-700">
+                · faltan {serie.huecos.join(', ')} — ¿los mandaste?
+              </span>
+            )}
+        </p>
+      )}
       <div className="mt-3 overflow-x-auto">
         <table className="w-full min-w-[520px] text-[12px]">
           <thead className="bg-slate-50 text-slate-600">
@@ -651,12 +654,13 @@ function SeriePanel({ serie, cargadas }: { serie: Serie | null; cargadas: Factur
               <th className="px-2 py-1 text-right font-semibold">Cajas</th>
               <th className="px-2 py-1 text-left font-semibold">ETA Alexis</th>
               <th className="px-2 py-1 text-left font-semibold">Fecha de factura</th>
+              <th className="w-16 px-2 py-1" />
             </tr>
           </thead>
           <tbody>
-            {cargadas.slice(0, 12).map((f) => (
+            {cargadas.map((f) => (
               <tr key={f.guia} className="border-t border-slate-100">
-                <td className="px-2 py-1 font-medium">{f.guia.replace('-2026', '')}</td>
+                <td className="px-2 py-1 font-medium">{f.guia.replace(/-\d{4}$/, '')}</td>
                 <td className="px-2 py-1 font-mono text-[11px]">{f.factura}</td>
                 <td className="px-2 py-1">{nombreDestino(f.destino)}</td>
                 <td className="px-2 py-1 text-right tabular-nums">{f.cajas.toLocaleString('es-GT')}</td>
@@ -664,12 +668,114 @@ function SeriePanel({ serie, cargadas }: { serie: Serie | null; cargadas: Factur
                   {f.eta ? fechaCorta(f.eta) : '—'}
                 </td>
                 <td className="px-2 py-1">{fechaCorta(f.fecha)}</td>
+                <td className="px-2 py-1 text-right">
+                  <button
+                    type="button"
+                    onClick={() => setAbierta(f.guia)}
+                    className="rounded border border-slate-300 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    VER
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {abierta && <VerFactura guia={abierta} onCerrar={() => setAbierta(null)} />}
     </section>
+  );
+}
+
+interface VistaFactura {
+  guia: string;
+  factura: string;
+  folio: string | null;
+  fecha: string;
+  destino: string | null;
+  eta: string | null;
+  lineas: { codigo: string; clave: string; cantidad: number; precioUnit: number | null }[];
+  pdfUrl: string | null;
+}
+
+function VerFactura({ guia, onCerrar }: { guia: string; onCerrar: () => void }) {
+  const [vista, setVista] = useState<'datos' | 'pdf'>('datos');
+  const [dato, setDato] = useState<VistaFactura | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCerrar(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCerrar]);
+  useEffect(() => {
+    let sigue = true;
+    void fetch(`/api/compras-internacionales/reyma/factura/cargar?guia=${encodeURIComponent(guia)}`)
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        if (!sigue) return;
+        if (!r.ok) setError(j.error ?? 'No se pudo abrir la factura');
+        else setDato(j as VistaFactura);
+      })
+      .catch(() => { if (sigue) setError('No se pudo abrir la factura'); });
+    return () => { sigue = false; };
+  }, [guia]);
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onCerrar(); }}>
+      <DialogContent className="max-w-3xl p-0" aria-labelledby="ver-factura-titulo">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
+          <div>
+            <h2 id="ver-factura-titulo" className="text-base font-semibold text-slate-800">
+              {dato ? `${dato.guia} · ${dato.factura}` : guia}
+            </h2>
+            <div className="mt-2 flex gap-2">
+              <button type="button" onClick={() => setVista('datos')} className={`rounded px-2 py-1 text-xs font-semibold ${vista === 'datos' ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>Datos</button>
+              <button type="button" onClick={() => setVista('pdf')} className={`rounded px-2 py-1 text-xs font-semibold ${vista === 'pdf' ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>Factura</button>
+            </div>
+          </div>
+          <button type="button" aria-label="Cerrar" onClick={onCerrar} className="rounded px-2 text-xl leading-none text-slate-500 hover:bg-slate-100 hover:text-slate-800">×</button>
+        </div>
+        <div className="max-h-[75vh] overflow-y-auto px-5 py-4">
+          {error && <p className="text-sm text-red-700">{error}</p>}
+          {!dato && !error && <p className="text-sm text-slate-500">Cargando…</p>}
+          {dato && vista === 'datos' && (
+            <div className="text-sm text-slate-700">
+              <p>Fecha {dato.fecha} · {nombreDestino(dato.destino)}{dato.eta ? ` · ETA ${dato.eta}` : ''}</p>
+              {dato.folio && <p className="mt-1 font-mono text-[11px] text-slate-500">{dato.folio}</p>}
+              <table className="mt-3 w-full text-xs">
+                <thead className="text-slate-500">
+                  <tr>
+                    <th className="py-1 text-left font-semibold">Código</th>
+                    <th className="py-1 text-left font-semibold">Clave</th>
+                    <th className="py-1 text-right font-semibold">Cajas</th>
+                    <th className="py-1 text-right font-semibold">Precio</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dato.lineas.map((l) => (
+                    <tr key={l.codigo} className="border-t border-slate-100">
+                      <td className="py-1 font-mono">{l.codigo}</td>
+                      <td className="py-1">{l.clave}</td>
+                      <td className="py-1 text-right tabular-nums">{l.cantidad.toLocaleString('es-GT')}</td>
+                      <td className="py-1 text-right tabular-nums">{l.precioUnit == null ? '—' : l.precioUnit.toLocaleString('es-GT', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</td>
+                    </tr>
+                  ))}
+                  <tr className="border-t border-slate-300">
+                    <td className="py-2 font-semibold" colSpan={2}>Total</td>
+                    <td className="py-2 text-right font-semibold tabular-nums">{dato.lineas.reduce((s, l) => s + l.cantidad, 0).toLocaleString('es-GT')}</td>
+                    <td />
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+          {dato && vista === 'pdf' && (
+            dato.pdfUrl
+              ? <iframe title={dato.factura} src={dato.pdfUrl} className="h-[70vh] w-full rounded border border-slate-200" />
+              : <p className="text-sm text-slate-600">Esta factura se cargó sin guardar el PDF. Las líneas de arriba son lo que la app conservó.</p>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
