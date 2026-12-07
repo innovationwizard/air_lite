@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { DESTINOS, nombreDestino } from '@/lib/reyma/destinos';
 import { ConfirmarIdentificador, type Resuelto } from './ConfirmarIdentificador';
+import { diasHabilesDe, sumarDiasHabiles, type EtaConfig } from '../reyma-vivo/eta';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 /**
