@@ -94,16 +94,28 @@ describe('Excel semantics helpers', () => {
     expect(estadoMatches(null, 'recibido')).toBe(false);
   });
 
-  it('confirmed transit sums every loaded factura and leaves out a direct delivery', () => {
+  it('confirmed transit keeps this month and the previous one, and drops a guía already received', () => {
+    const hoy = new Date('2026-12-07T18:00:00Z');
     const t = sumarTransitoConfirmado([
-      { codigo: '77201000', fecha: '2026-11-23', destino: 'bodega-san-jose', cantidad: 500 },
-      { codigo: '77201000', fecha: '2026-10-29', destino: 'bodega-san-jose', cantidad: 5 },
-      { codigo: '77201000', fecha: '2026-11-23', destino: 'entrega-directa', cantidad: 36 },
-      { codigo: '77201000', fecha: '2026-12-01', destino: 'bodega-san-jose', cantidad: 100 },
-      { codigo: '77201046', fecha: '2027-01-04', destino: 'bodega-san-jose', cantidad: 666 },
-    ]);
-    expect(t.get('77201000')).toBe(605);
-    expect(t.get('77201046')).toBe(666);
+      { codigo: '77201046', fecha: '2026-11-30', destino: 'bodega-san-jose', cantidad: 666 },
+      { codigo: '77201046', fecha: '2026-11-30', destino: 'bodega-san-jose', cantidad: 320 },
+      { codigo: '77201046', fecha: '2026-12-02', destino: 'bodega-peten', cantidad: 75 },
+      { codigo: '77201046', fecha: '2026-12-03', destino: 'bodega-san-jose', cantidad: 666 },
+      { codigo: '77201046', fecha: '2026-11-04', destino: 'bodega-san-jose', cantidad: 4905, recibida: true },
+      { codigo: '77201046', fecha: '2026-11-02', destino: 'entrega-directa', cantidad: 575 },
+      { codigo: '77201046', fecha: '2026-10-29', destino: 'bodega-san-jose', cantidad: 100 },
+    ], hoy);
+    expect(t.get('77201046')).toBe(1727);
+  });
+
+  it('the window moves forward when the month changes', () => {
+    const enero = new Date('2027-01-15T18:00:00Z');
+    const t = sumarTransitoConfirmado([
+      { codigo: '77201046', fecha: '2026-11-30', destino: 'bodega-san-jose', cantidad: 666 },
+      { codigo: '77201046', fecha: '2026-12-03', destino: 'bodega-san-jose', cantidad: 100 },
+      { codigo: '77201046', fecha: '2027-01-04', destino: 'bodega-san-jose', cantidad: 50 },
+    ], enero);
+    expect(t.get('77201046')).toBe(150);
   });
 });
 

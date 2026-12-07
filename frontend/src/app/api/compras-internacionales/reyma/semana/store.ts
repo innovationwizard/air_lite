@@ -286,13 +286,17 @@ export async function enlazarFactura(
 }
 
 export async function marcarRecibido(db: SupabaseClient, furgonId: string, fecha: string): Promise<StoreResult<null>> {
-  const { data: f, error } = await db.from('reyma_furgon').select('id, estado, destino').eq('id', furgonId).maybeSingle();
+  const { data: f, error } = await db.from('reyma_furgon').select('id, estado, destino, folio_fiscal').eq('id', furgonId).maybeSingle();
   if (error) return fail(500, error.message);
   if (!f) return fail(404, 'No está ese furgón');
   if (f.destino === DESTINO_DIRECTA) return fail(409, 'La entrega directa no entra a patio');
   if (f.estado !== 'facturado' && f.estado !== 'recibido') return fail(409, 'Primero tiene que tener factura');
   const { error: upErr } = await db.from('reyma_furgon').update({ estado: 'recibido', recibido_el: fecha }).eq('id', furgonId);
   if (upErr) return fail(500, upErr.message);
+  if (f.folio_fiscal) {
+    const { error: facErr } = await db.from('reyma_facturas_pdf').update({ recibida: true }).eq('folio_fiscal', f.folio_fiscal);
+    if (facErr) return fail(500, facErr.message);
+  }
   return { ok: true, data: null };
 }
 

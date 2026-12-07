@@ -103,9 +103,11 @@ export const EXPLICACIONES = {
 
   transito: calculo(
     'Tránsito',
-    'Suma de las cajas de cada factura cargada. Si la factura existe, su estado es EN TRÁNSITO CONFIRMADO, sea cual sea el mes impreso en ella.',
+    'Suma de las facturas que siguen en tránsito, del mes en curso y del mes anterior. El mes se toma del reloj, en Guatemala.',
     [
-      { nombre: 'Factura', cuenta: 'Cada línea cargada entra con sus cajas. No se resta lo recibido ni el tránsito de Odoo. El mes de la factura no la deja fuera.' },
+      { nombre: 'Factura', cuenta: 'Al cargarla queda EN TRÁNSITO CONFIRMADO y entra con sus cajas.' },
+      { nombre: 'Recibida', cuenta: 'Cuando esa guía se marca recibida, sale de la suma.' },
+      { nombre: 'Meses', cuenta: 'Entran el mes de hoy y el mes anterior. Al cambiar el mes, el más viejo sale solo.' },
       { nombre: 'Entrega directa', cuenta: 'No entra. Sigue en su propia columna.' },
     ],
   ),

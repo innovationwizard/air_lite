@@ -33,9 +33,10 @@ export const dynamic = 'force-dynamic';
  *
  *  - psx (pendientes por surtir) counts ONLY rows with edad <= 8 días (rule 3);
  *    the unfiltered total is returned alongside for transparency.
- *  - transito is every loaded factura. A loaded factura is EN TRÁNSITO CONFIRMADO
- *    in whatever month it is dated. Entrega directa stays out.
- *    Tránsito no confirmado is a separate field and is not added into it.
+ *  - transito is facturas still in transit whose date falls in this month or the
+ *    previous one, taken from the clock in Guatemala. A loaded factura starts
+ *    as EN TRÁNSITO CONFIRMADO. Marking the guía received drops it.
+ *    Entrega directa stays out. Tránsito no confirmado is not added into it.
  *  - proyección default = promedio móvil of the last N complete months
  *    (N=2, Alexis: "sobre dos meses... se miraban aterrizaditos"; abierto a 3).
  *    Editable client-side; persistence lands in L3.
@@ -112,7 +113,7 @@ interface PoLineaRowDb {
 interface FacturaPdfRowDb {
   folio_fiscal: string; factura: string; guia: string | null; destino: string | null;
   fecha: string; eta: string | null; codigo: string; clave: string;
-  cantidad: number; precio_unit: number;
+  cantidad: number; precio_unit: number; recibida: boolean;
 }
 /** N14: enlace persistido PDF ↔ Odoo (append-only, última fila por par manda). */
 interface MatchRowDb {
@@ -251,7 +252,7 @@ export async function GET(request: Request) {
           .eq('sync_id', run.id), 'id'),
       fetchAll<FacturaPdfRowDb>(() =>
         service.from('reyma_facturas_pdf')
-          .select('folio_fiscal, factura, guia, destino, fecha, eta, codigo, clave, cantidad, precio_unit'),
+          .select('folio_fiscal, factura, guia, destino, fecha, eta, codigo, clave, cantidad, precio_unit, recibida'),
         'id'),
       fetchAll<EtaConfigRowDb>(() =>
         service.from('reyma_eta_config')
@@ -379,13 +380,14 @@ export async function GET(request: Request) {
       }
     }
 
-    // A loaded factura is EN TRÁNSITO CONFIRMADO, dated in any month.
-    // Entrega directa is a different estado.
+    // This month and the previous one, Guatemala. A factura stays in the sum
+    // until that guía is marked received. Entrega directa stays out.
     const transitoConfirmado = sumarTransitoConfirmado(facturasPdfRaw.map((f) => ({
       codigo: f.codigo,
       fecha: f.fecha,
       destino: f.destino,
       cantidad: Number(f.cantidad),
+      recibida: f.recibida,
     })));
 
     const sinFactura = await noConfirmadoPorDestino(service);
@@ -522,7 +524,7 @@ export async function GET(request: Request) {
     const facturasPdf: FacturaPdfLinea[] = facturasPdfRaw.map((f) => ({
       folioFiscal: f.folio_fiscal, factura: f.factura, guia: f.guia, destino: f.destino,
       fecha: f.fecha, eta: f.eta, codigo: f.codigo, clave: f.clave,
-      cantidad: f.cantidad, precioUnit: f.precio_unit,
+      cantidad: f.cantidad, precioUnit: f.precio_unit, recibida: f.recibida,
     }));
 
     const payload: ReymaVivoPayload = {

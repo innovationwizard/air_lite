@@ -118,6 +118,8 @@ export interface FacturaPdfLinea {
   clave: string;
   cantidad: number;
   precioUnit: number;
+  /** La guía ya se marcó recibida y salió de Tránsito. Ausente = sigue en tránsito. */
+  recibida?: boolean;
 }
 
 /**

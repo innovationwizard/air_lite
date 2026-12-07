@@ -389,23 +389,50 @@ export function estadoMatches(estado: string | null, kind: EstadoKind): boolean 
 }
 
 /**
- * A loaded factura is EN TRÁNSITO CONFIRMADO, in whatever month it is dated.
- * Entrega directa is a different estado, so it stays out.
+ * A loaded factura starts as EN TRÁNSITO CONFIRMADO. It leaves the sum when
+ * that guía is marked received. Entrega directa never enters.
+ * The months are this one and the one before, in Guatemala, taken from the clock.
  */
 export const ESTADO_TRANSITO_CONFIRMADO = 'EN TRÁNSITO CONFIRMADO';
 
-export function lineasTransitoConfirmado<T extends { codigo: string; fecha: string; destino: string | null; cantidad: number }>(
+export function mesesEnTransito(ahora: Date = new Date()): [string, string] {
+  const partes = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Guatemala',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(ahora);
+  const anio = Number(partes.find((p) => p.type === 'year')?.value);
+  const mes = Number(partes.find((p) => p.type === 'month')?.value);
+  const actual = `${anio}-${String(mes).padStart(2, '0')}`;
+  const previo = mes === 1
+    ? `${anio - 1}-12`
+    : `${anio}-${String(mes - 1).padStart(2, '0')}`;
+  return [previo, actual];
+}
+
+export function lineasTransitoConfirmado<T extends {
+  fecha: string;
+  destino: string | null;
+  recibida?: boolean;
+}>(
   lineas: T[],
+  ahora: Date = new Date(),
 ): T[] {
   if (!estadoMatches(ESTADO_TRANSITO_CONFIRMADO, 'transito')) return [];
-  return lineas.filter((l) => l.destino !== 'entrega-directa');
+  const meses = new Set(mesesEnTransito(ahora));
+  return lineas.filter((l) => (
+    l.destino !== 'entrega-directa'
+    && !l.recibida
+    && meses.has(l.fecha.slice(0, 7))
+  ));
 }
 
 export function sumarTransitoConfirmado(
-  lineas: Array<{ codigo: string; fecha: string; destino: string | null; cantidad: number }>,
+  lineas: Array<{ codigo: string; fecha: string; destino: string | null; cantidad: number; recibida?: boolean }>,
+  ahora: Date = new Date(),
 ): Map<string, number> {
   const out = new Map<string, number>();
-  for (const l of lineasTransitoConfirmado(lineas)) {
+  for (const l of lineasTransitoConfirmado(lineas, ahora)) {
     out.set(l.codigo, (out.get(l.codigo) ?? 0) + l.cantidad);
   }
   return out;
