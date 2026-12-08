@@ -4,7 +4,7 @@
  * written by docs/inventarios/extract_reyma_replica.py — 2,752 cells, keyed
  * (sheet, key, field). Zero unexplained mismatches ship.
  */
-import { parityMap, xround, xfloorSig, estadoMatches, sumarTransitoConfirmado, guiasRecibidasPorPatio, modeloDerived, type ModeloRow, type ReymaData } from '../engine';
+import { parityMap, xround, xfloorSig, estadoMatches, sumarTransitoConfirmado, sumarTransitoPorBodega, guiasRecibidasPorPatio, computeMrp, modeloDerived, type ModeloRow, type ReymaData } from '../engine';
 import rawData from '../data.json';
 import rawFixture from './fixtures/parity_reyma_20260804.json';
 
@@ -106,6 +106,14 @@ describe('Excel semantics helpers', () => {
       { codigo: '77201046', fecha: '2026-10-29', destino: 'bodega-san-jose', cantidad: 100 },
     ], hoy);
     expect(t.get('77201046')).toBe(1727);
+    const porBodega = sumarTransitoPorBodega([
+      { codigo: '77201046', fecha: '2026-11-30', destino: 'bodega-san-jose', cantidad: 666 },
+      { codigo: '77201046', fecha: '2026-11-30', destino: 'bodega-san-jose', cantidad: 320 },
+      { codigo: '77201046', fecha: '2026-12-02', destino: 'bodega-peten', cantidad: 75 },
+      { codigo: '77201046', fecha: '2026-12-03', destino: 'bodega-san-jose', cantidad: 666 },
+      { codigo: '77201046', fecha: '2026-12-02', destino: 'bodega-zacapa', cantidad: 40 },
+    ], hoy);
+    expect(porBodega.get('77201046')).toEqual({ SJ: 1652, PET: 75, ZAC: 40 });
   });
 
   it('a patio rise that covers a whole San José guía marks that guía, and a matching level does not', () => {
@@ -186,5 +194,26 @@ describe('pedido óptimo', () => {
     const d = modeloDerived(row, new Map());
     expect(d.t).toBe(515);
     expect(d.u).toBe(Math.max(0, d.p + d.r - 515 - 20));
+  });
+});
+
+describe('MRP semanal de San José', () => {
+  it('counts San José transit and leaves Petén and Zacapa in their own number', () => {
+    const row = {
+      cod: '77201046', clave: 'VT10XN', prodReyma: '', desc: '', cat: '',
+      cub: 0.1, precio: 1, sj: 0, z11: 0, pet: 0, zac: 0, pat: 0, psx: 0,
+      transito: 1727, transitoSanJose: 1652, transitoNoConfirmado: 0,
+      proyeccion: 0, proyOverride: false, ventaPend: 0, descAniv: null,
+    } as ModeloRow;
+    const data = {
+      mrp: {
+        titulo: '', leyenda: '', capacidadM3: 100, codFurgonCompleto: 'otro',
+        rows: [{ cod: '77201046', furgon: null, inZ2Range: true, inDespacho: false }],
+        furgonDias: [],
+      },
+    } as unknown as ReymaData;
+    const mrp = computeMrp(data, new Map([[row.cod, row]]), new Map(), {});
+    expect(mrp.rows[0].g).toBe(1652);
+    expect(mrp.rows[0].h).toBe(1652);
   });
 });

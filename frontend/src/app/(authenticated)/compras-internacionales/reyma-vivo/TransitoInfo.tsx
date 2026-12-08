@@ -70,9 +70,13 @@ export function CeldaInfoTransito({ titulo, filas }: { titulo: string; filas: Fi
   );
 }
 
-export function filasTransitoConfirmado(facturas: FacturaPdfLinea[], codigo: string): FilaCalculo[] {
+export function filasTransitoConfirmado(
+  facturas: FacturaPdfLinea[],
+  codigo: string,
+  destino?: string,
+): FilaCalculo[] {
   return lineasTransitoConfirmado(facturas)
-    .filter((l) => l.codigo === codigo)
+    .filter((l) => l.codigo === codigo && (destino === undefined || l.destino === destino))
     .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.factura.localeCompare(b.factura) || (a.guia ?? '').localeCompare(b.guia ?? ''))
     .map((l) => ({
       nombre: [l.guia, l.factura, l.fecha, nombreDestino(l.destino)].filter(Boolean).join(' · '),

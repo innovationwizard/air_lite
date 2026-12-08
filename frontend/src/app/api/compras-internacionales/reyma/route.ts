@@ -5,7 +5,7 @@ import { createServerSupabaseClient, createServiceRoleClient } from '@/lib/supab
 import { guiasLlegadasAPatio } from './patioRecibido';
 import { noConfirmadoPorDestino } from './semana/store';
 import { fetchAll } from '@/lib/supabase/paginado';
-import { sumarTransitoConfirmado, type ModeloRow, type VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
+import { sumarTransitoConfirmado, sumarTransitoPorBodega, type ModeloRow, type VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
 import type {
   EnlaceFactura,
   EtaConfigPayload,
@@ -34,12 +34,14 @@ export const dynamic = 'force-dynamic';
  *
  *  - psx (pendientes por surtir) counts ONLY rows with edad <= 8 días (rule 3);
  *    the unfiltered total is returned alongside for transparency.
- *  - transito is facturas still in transit whose date falls in this month or the
- *    previous one, taken from the clock in Guatemala. A loaded factura starts
- *    as EN TRÁNSITO CONFIRMADO. Marking the guía received drops it. A San José
- *    guía is marked received when one patio snapshot rises by every box on it,
- *    and that mark stays after the boxes move on into the bodega.
- *    Entrega directa stays out. Tránsito no confirmado is not added into it.
+ *  - transito on the modelo is every factura still in transit this month or the
+ *    previous one, every destination, taken from the clock in Guatemala.
+ *    The weekly MRP of each bodega counts only the facturas going there.
+ *    A loaded factura starts as EN TRÁNSITO CONFIRMADO. Marking the guía
+ *    received drops it. A San José guía is marked received when one patio
+ *    snapshot rises by every box on it, and that mark stays after the boxes
+ *    move on into the bodega. Entrega directa stays out.
+ *    Tránsito no confirmado is not added into the modelo column.
  *  - proyección default = promedio móvil of the last N complete months
  *    (N=2, Alexis: "sobre dos meses... se miraban aterrizaditos"; abierto a 3).
  *    Editable client-side; persistence lands in L3.
@@ -399,13 +401,15 @@ export async function GET(request: Request) {
         if (f.guia && ya.has(f.guia)) f.recibida = true;
       }
     }
-    const transitoConfirmado = sumarTransitoConfirmado(facturasPdfRaw.map((f) => ({
+    const lineasFactura = facturasPdfRaw.map((f) => ({
       codigo: f.codigo,
       fecha: f.fecha,
       destino: f.destino,
       cantidad: Number(f.cantidad),
       recibida: f.recibida,
-    })));
+    }));
+    const transitoConfirmado = sumarTransitoConfirmado(lineasFactura);
+    const transitoPorBodega = sumarTransitoPorBodega(lineasFactura);
 
     const sinFactura = await noConfirmadoPorDestino(service);
     const sinFacturaSj = sinFactura.porDestino.get('bodega-san-jose') ?? new Map<string, number>();
@@ -434,6 +438,7 @@ export async function GET(request: Request) {
         pat: st['PAT'] ?? 0,
         psx: psxContada.get(p.codigo) ?? 0,
         transito: transitoConfirmado.get(p.codigo) ?? 0,
+        transitoSanJose: transitoPorBodega.get(p.codigo)?.SJ ?? 0,
         transitoNoConfirmado: sinFacturaSj.get(p.codigo) ?? 0,
         semanasObjetivo: cobertura.get(p.codigo),
         proyeccion: tieneOverride ? (ov.cajas as number) : proyeccionDefault(p.codigo),
@@ -449,9 +454,10 @@ export async function GET(request: Request) {
         proyeccionInfo: tieneOverride ? { autor: ov.autor, fecha: ov.created_at } : null,
         psxPorBodega: psxBod.get(p.codigo) ?? {},
         transitoPorDestino: {
-          ...(transitoBod.get(p.codigo) ?? {}),
-          ...(sinFacturaPet.get(p.codigo) ? { PET: (transitoBod.get(p.codigo)?.PET ?? 0) + (sinFacturaPet.get(p.codigo) ?? 0) } : {}),
-          ...(sinFacturaZac.get(p.codigo) ? { ZAC: (transitoBod.get(p.codigo)?.ZAC ?? 0) + (sinFacturaZac.get(p.codigo) ?? 0) } : {}),
+          SJ: transitoPorBodega.get(p.codigo)?.SJ ?? 0,
+          PET: (transitoPorBodega.get(p.codigo)?.PET ?? 0) + (sinFacturaPet.get(p.codigo) ?? 0),
+          ZAC: (transitoPorBodega.get(p.codigo)?.ZAC ?? 0) + (sinFacturaZac.get(p.codigo) ?? 0),
+          Z11: transitoBod.get(p.codigo)?.Z11 ?? 0,
         },
         proyeccionPorBodega: proyeccionPorBodega(p.codigo),
       };

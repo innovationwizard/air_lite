@@ -48,6 +48,11 @@ export interface ModeloRow {
   psx: number;
   transito: number;
   /**
+   * Confirmed transit whose destination is San José. The weekly San José MRP
+   * uses this. Absent means the caller only has the combined `transito`.
+   */
+  transitoSanJose?: number;
+  /**
    * Cajas de furgones ya enviados y todavía sin factura. Se restan en el
    * pedido óptimo y en el neto del MRP. No forman parte de `transito`.
    * Ausente = 0.
@@ -438,6 +443,32 @@ export function sumarTransitoConfirmado(
   return out;
 }
 
+/** Factura destino → bodega key used by the weekly MRP of that warehouse. */
+const DESTINO_A_BODEGA: Record<string, string> = {
+  'bodega-san-jose': 'SJ',
+  'bodega-peten': 'PET',
+  'bodega-zacapa': 'ZAC',
+};
+
+/**
+ * Confirmed transit split by the bodega the factura is going to.
+ * The modelo column adds these together. Each weekly MRP reads only its own.
+ */
+export function sumarTransitoPorBodega(
+  lineas: Array<{ codigo: string; fecha: string; destino: string | null; cantidad: number; recibida?: boolean }>,
+  ahora: Date = new Date(),
+): Map<string, Record<string, number>> {
+  const out = new Map<string, Record<string, number>>();
+  for (const l of lineasTransitoConfirmado(lineas, ahora)) {
+    const bodega = l.destino ? DESTINO_A_BODEGA[l.destino] : undefined;
+    if (!bodega) continue;
+    const cur = out.get(l.codigo) ?? {};
+    cur[bodega] = (cur[bodega] ?? 0) + l.cantidad;
+    out.set(l.codigo, cur);
+  }
+  return out;
+}
+
 /** Calendar date in Guatemala for a sync timestamp. */
 export function fechaEnGuatemala(iso: string): string {
   const partes = new Intl.DateTimeFormat('en-US', {
@@ -558,7 +589,7 @@ export interface MrpDerived {
   descProv: string;
   cat: string;
   f: number; // inv disp bodega = SJ + PAT − PSX (regla medida; pendiente confirmar)
-  g: number; // tránsito confirmado (facturado, no recibido)
+  g: number; // tránsito confirmado con destino San José
   gNoConfirmado: number; // enviado, sin factura
   h: number; // inv neto (confirmado + no confirmado)
   i: number; // prom mensual (proyección MODELO)
@@ -599,7 +630,7 @@ export function computeMrp(
     const noConf = m.transitoNoConfirmado ?? 0;
     const semanas = m.semanasObjetivo ?? mrpSafetyWeeks;
     const f = m.sj + m.pat - m.psx;
-    const g = m.transito;
+    const g = m.transitoSanJose ?? m.transito;
     const h = f + g + noConf;
     const p = proyeccionEdits[m.cod] ?? m.proyeccion;
     const j = xround(p / weeksPerMonth);

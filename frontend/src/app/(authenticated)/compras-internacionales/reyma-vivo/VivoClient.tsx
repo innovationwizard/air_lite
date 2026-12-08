@@ -966,7 +966,7 @@ function TabMrp({
               <ThCol id="clave">Clave</ThCol>
               <ThCol id="descripcion">Descripción</ThCol>
               <ThCol id="mrp.invDispBodega" align="right">Inv Disp Bodega</ThCol>
-              <ThCol id="transito" align="right">Tránsito</ThCol>
+              <ThCol id="mrp.transito" align="right">Tránsito</ThCol>
               <th className="w-5 px-0" />
               <ThCol id="transitoNoConfirmado" align="right">Tránsito no conf.</ThCol>
               <th className="w-5 px-0" />
@@ -1019,7 +1019,7 @@ function TabMrp({
                 </td>
                 <td className={`${TDR} ${d.f < 0 ? 'text-red-600' : ''}`}>{qty(d.f)}</td>
                 <td className={TDR}>{qty(d.g)}</td>
-                <CeldaInfoTransito titulo={`Tránsito confirmado · ${d.clave || d.cod}`} filas={filasTransitoConfirmado(payload.facturasPdf, d.cod)} />
+                <CeldaInfoTransito titulo={`Tránsito confirmado · ${d.clave || d.cod}`} filas={filasTransitoConfirmado(payload.facturasPdf, d.cod, 'bodega-san-jose')} />
                 <td className={TDR}>{d.gNoConfirmado ? qty(d.gNoConfirmado) : ''}</td>
                 <CeldaInfoTransito titulo={`Tránsito no confirmado · ${d.clave || d.cod}`} filas={filasTransitoNoConfirmado(payload.transitoNoConfirmadoLineas ?? [], d.cod)} />
                 <td className={`${TDR} font-medium ${d.h < 0 ? 'text-red-600' : ''}`}>{qty(d.h)}</td>

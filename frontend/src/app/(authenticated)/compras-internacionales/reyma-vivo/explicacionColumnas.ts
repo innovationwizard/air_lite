@@ -109,6 +109,7 @@ export const EXPLICACIONES = {
       { nombre: 'Recibida', cuenta: 'Cuando esa guía se marca recibida, sale de la suma. Una guía de San José se marca cuando el patio sube por todas sus cajas, y esa marca se queda aunque después el patio baje.' },
       { nombre: 'Meses', cuenta: 'Entran el mes de hoy y el mes anterior. Al cambiar el mes, el más viejo sale solo.' },
       { nombre: 'Entrega directa', cuenta: 'No entra. Sigue en su propia columna.' },
+      { nombre: 'Destino', cuenta: 'Esta columna del modelo suma San José, Petén y Zacapa. El MRP de cada bodega cuenta sólo el suyo.' },
     ],
   ),
   transitoNoConfirmado: calculo(
@@ -202,9 +203,18 @@ export const EXPLICACIONES = {
       },
     ],
   ),
+  'mrp.transito': calculo(
+    'Tránsito',
+    'Facturas que siguen en tránsito hacia San José, del mes en curso y del mes anterior.',
+    [
+      { nombre: 'San José', cuenta: 'Sólo entra la factura cuyo destino es San José.' },
+      { nombre: 'Petén y Zacapa', cuenta: 'Van en el tránsito de su bodega. No se suman aquí.' },
+      { nombre: 'Recibida', cuenta: 'Cuando esa guía se marca recibida, sale. El patio de San José marca la suya cuando sube por todas sus cajas.' },
+    ],
+  ),
   'mrp.invNeto': calculo('Inv Neto', 'Inv. Disp. Bodega + Tránsito + Tránsito no confirmado.', [
     { nombre: 'Inv. Disp. Bodega', cuenta: 'San José + Patios − PxS.' },
-    { nombre: 'Tránsito', cuenta: 'El tránsito confirmado de la columna de al lado. La entrega directa no entra.' },
+    { nombre: 'Tránsito', cuenta: 'Facturas en tránsito con destino San José. Petén y Zacapa no entran.' },
     { nombre: 'Tránsito no confirmado', cuenta: 'La columna siguiente. Furgones enviados sin factura, destino San José.' },
   ]),
   'mrp.ventaSem': calculo('Venta Sem.', 'Redondeo de Promedio mensual ÷ 4.2857.', [
@@ -277,7 +287,7 @@ export const EXPLICACIONES = {
   ),
   'regional.transito': dato(
     'Tránsito',
-    'El tránsito cuyo destino es la bodega elegida.',
+    'Facturas que siguen en tránsito hacia esta bodega, más los furgones enviados a ella que todavía no tienen factura. El tránsito de Odoo no entra.',
   ),
   'regional.neto': calculo('Neto', 'Inventario de la bodega − PxS de la bodega + Tránsito de la bodega.', [
     { nombre: 'Inventario', cuenta: 'La columna Inv. bodega.' },
