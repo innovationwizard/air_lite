@@ -438,6 +438,95 @@ export function sumarTransitoConfirmado(
   return out;
 }
 
+/** Calendar date in Guatemala for a sync timestamp. */
+export function fechaEnGuatemala(iso: string): string {
+  const partes = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Guatemala',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(iso));
+  const anio = partes.find((p) => p.type === 'year')?.value;
+  const mes = partes.find((p) => p.type === 'month')?.value;
+  const dia = partes.find((p) => p.type === 'day')?.value;
+  return `${anio}-${mes}-${dia}`;
+}
+
+export interface GuiaPatio {
+  guia: string;
+  /** Invoice date, YYYY-MM-DD. A rise before this day is not this guía. */
+  fecha: string;
+  lineas: { codigo: string; cantidad: number }[];
+}
+
+export interface PatioSnapshot {
+  at: string;
+  /** Patio quantity by code. A code that is absent is zero. */
+  patio: Record<string, number>;
+}
+
+/**
+ * A San José guía has arrived when one snapshot's patio rise covers every
+ * code on it, and the latest patio still holds those boxes. The level alone
+ * does not count. Older guías claim a rise, and what the patio holds now,
+ * first. The caller stores the mark, so a later move into the bodega does
+ * not put the guía back into transit.
+ */
+export function guiasRecibidasPorPatio(guias: GuiaPatio[], snapshots: PatioSnapshot[]): string[] {
+  const pendientes = guias
+    .map((g) => {
+      const qty = new Map<string, number>();
+      for (const l of g.lineas) {
+        if (l.cantidad > 0) qty.set(l.codigo, (qty.get(l.codigo) ?? 0) + l.cantidad);
+      }
+      return { guia: g.guia, fecha: g.fecha.slice(0, 10), qty };
+    })
+    .filter((g) => g.guia && g.qty.size > 0)
+    .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.guia.localeCompare(b.guia));
+  const snaps = [...snapshots].sort((a, b) => a.at.localeCompare(b.at));
+  const cubiertas: typeof pendientes = [];
+  const ya = new Set<string>();
+  let previo: Record<string, number> | null = null;
+  for (const snap of snaps) {
+    if (previo === null) {
+      previo = snap.patio;
+      continue;
+    }
+    const delta = new Map<string, number>();
+    const codigos = new Set([...Object.keys(previo), ...Object.keys(snap.patio)]);
+    for (const c of codigos) {
+      const sube = (snap.patio[c] ?? 0) - (previo[c] ?? 0);
+      if (sube > 0) delta.set(c, sube);
+    }
+    const dia = fechaEnGuatemala(snap.at);
+    for (const g of pendientes) {
+      if (ya.has(g.guia) || g.fecha > dia) continue;
+      let cabe = true;
+      for (const [codigo, cantidad] of g.qty) {
+        if ((delta.get(codigo) ?? 0) + 1e-4 < cantidad) cabe = false;
+      }
+      if (!cabe) continue;
+      for (const [codigo, cantidad] of g.qty) delta.set(codigo, (delta.get(codigo) ?? 0) - cantidad);
+      ya.add(g.guia);
+      cubiertas.push(g);
+    }
+    previo = snap.patio;
+  }
+  const ultimo = snaps.length > 0 ? snaps[snaps.length - 1].patio : {};
+  const queda = new Map<string, number>(Object.entries(ultimo));
+  const recibidas: string[] = [];
+  for (const g of cubiertas) {
+    let sigue = true;
+    for (const [codigo, cantidad] of g.qty) {
+      if ((queda.get(codigo) ?? 0) + 1e-4 < cantidad) sigue = false;
+    }
+    if (!sigue) continue;
+    for (const [codigo, cantidad] of g.qty) queda.set(codigo, (queda.get(codigo) ?? 0) - cantidad);
+    recibidas.push(g.guia);
+  }
+  return recibidas;
+}
+
 export interface SaldosDerived {
   ao: number; // total en furgones
   ap: number; // en tránsito

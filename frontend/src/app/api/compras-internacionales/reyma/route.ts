@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/server';
 import { CAN_VIEW_COMPRAS_INTERNACIONALES } from '@/lib/auth/roles';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { createServerSupabaseClient, createServiceRoleClient } from '@/lib/supabase/server';
+import { guiasLlegadasAPatio } from './patioRecibido';
 import { noConfirmadoPorDestino } from './semana/store';
 import { fetchAll } from '@/lib/supabase/paginado';
 import { sumarTransitoConfirmado, type ModeloRow, type VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
@@ -35,7 +36,9 @@ export const dynamic = 'force-dynamic';
  *    the unfiltered total is returned alongside for transparency.
  *  - transito is facturas still in transit whose date falls in this month or the
  *    previous one, taken from the clock in Guatemala. A loaded factura starts
- *    as EN TRÁNSITO CONFIRMADO. Marking the guía received drops it.
+ *    as EN TRÁNSITO CONFIRMADO. Marking the guía received drops it. A San José
+ *    guía is marked received when one patio snapshot rises by every box on it,
+ *    and that mark stays after the boxes move on into the bodega.
  *    Entrega directa stays out. Tránsito no confirmado is not added into it.
  *  - proyección default = promedio móvil of the last N complete months
  *    (N=2, Alexis: "sobre dos meses... se miraban aterrizaditos"; abierto a 3).
@@ -381,7 +384,21 @@ export async function GET(request: Request) {
     }
 
     // This month and the previous one, Guatemala. A factura stays in the sum
-    // until that guía is marked received. Entrega directa stays out.
+    // until that guía is marked received. A San José guía is marked when the
+    // patio rises by all of its boxes. Entrega directa stays out.
+    const llegadas = await guiasLlegadasAPatio(service, facturasPdfRaw);
+    if (llegadas.length > 0) {
+      const { error: recErr } = await createServiceRoleClient()
+        .from('reyma_facturas_pdf')
+        .update({ recibida: true })
+        .in('guia', llegadas)
+        .eq('recibida', false);
+      if (recErr) throw new Error(recErr.message);
+      const ya = new Set(llegadas);
+      for (const f of facturasPdfRaw) {
+        if (f.guia && ya.has(f.guia)) f.recibida = true;
+      }
+    }
     const transitoConfirmado = sumarTransitoConfirmado(facturasPdfRaw.map((f) => ({
       codigo: f.codigo,
       fecha: f.fecha,

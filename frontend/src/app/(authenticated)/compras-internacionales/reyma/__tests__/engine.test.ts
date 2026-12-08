@@ -4,7 +4,7 @@
  * written by docs/inventarios/extract_reyma_replica.py — 2,752 cells, keyed
  * (sheet, key, field). Zero unexplained mismatches ship.
  */
-import { parityMap, xround, xfloorSig, estadoMatches, sumarTransitoConfirmado, modeloDerived, type ModeloRow, type ReymaData } from '../engine';
+import { parityMap, xround, xfloorSig, estadoMatches, sumarTransitoConfirmado, guiasRecibidasPorPatio, modeloDerived, type ModeloRow, type ReymaData } from '../engine';
 import rawData from '../data.json';
 import rawFixture from './fixtures/parity_reyma_20260804.json';
 
@@ -106,6 +106,62 @@ describe('Excel semantics helpers', () => {
       { codigo: '77201046', fecha: '2026-10-29', destino: 'bodega-san-jose', cantidad: 100 },
     ], hoy);
     expect(t.get('77201046')).toBe(1727);
+  });
+
+  it('a patio rise that covers a whole San José guía marks that guía, and a matching level does not', () => {
+    const guias = [
+      { guia: 'G-351-2026', fecha: '2026-11-30', lineas: [{ codigo: '77201046', cantidad: 666 }] },
+      {
+        guia: 'G-353-2026', fecha: '2026-11-30', lineas: [
+          { codigo: '77201046', cantidad: 320 },
+          { codigo: '77201053', cantidad: 404 },
+          { codigo: '77206372', cantidad: 100 },
+        ],
+      },
+    ];
+    const nivel = guiasRecibidasPorPatio(guias, [
+      { at: '2026-11-30T23:00:00Z', patio: { '77201046': 666 } },
+    ]);
+    expect(nivel).toEqual([]);
+    const subida = guiasRecibidasPorPatio(guias, [
+      { at: '2026-12-06T23:00:00Z', patio: { '77201046': 351, '77201053': 0, '77206372': 0 } },
+      { at: '2026-12-07T20:03:00Z', patio: { '77201046': 671, '77201053': 404, '77206372': 100 } },
+      { at: '2026-12-08T19:00:00Z', patio: { '77201046': 320, '77201053': 404, '77206372': 100 } },
+    ]);
+    expect(subida).toEqual(['G-353-2026']);
+    const conEl666 = guiasRecibidasPorPatio(guias, [
+      { at: '2026-11-29T18:00:00Z', patio: { '77201046': 0, '77201053': 0, '77206372': 0 } },
+      { at: '2026-11-30T15:03:00Z', patio: { '77201046': 666, '77201053': 0, '77206372': 0 } },
+      { at: '2026-12-06T23:00:00Z', patio: { '77201046': 351, '77201053': 0, '77206372': 0 } },
+      { at: '2026-12-07T20:03:00Z', patio: { '77201046': 671, '77201053': 404, '77206372': 100 } },
+      { at: '2026-12-08T19:00:00Z', patio: { '77201046': 320, '77201053': 404, '77206372': 100 } },
+    ]);
+    expect(conEl666).toEqual(['G-353-2026']);
+  });
+
+  it('one rise that covers two guías marks the older one first and then the newer', () => {
+    const marcadas = guiasRecibidasPorPatio(
+      [
+        { guia: 'G-2', fecha: '2026-12-02', lineas: [{ codigo: 'A', cantidad: 10 }] },
+        { guia: 'G-1', fecha: '2026-12-01', lineas: [{ codigo: 'A', cantidad: 10 }] },
+      ],
+      [
+        { at: '2026-12-01T12:00:00Z', patio: { A: 0 } },
+        { at: '2026-12-03T12:00:00Z', patio: { A: 20 } },
+      ],
+    );
+    expect(marcadas).toEqual(['G-1', 'G-2']);
+  });
+
+  it('a rise before the invoice date does not mark the guía', () => {
+    const marcadas = guiasRecibidasPorPatio(
+      [{ guia: 'G-351-2026', fecha: '2026-12-05', lineas: [{ codigo: '77201046', cantidad: 666 }] }],
+      [
+        { at: '2026-11-29T18:00:00Z', patio: { '77201046': 0 } },
+        { at: '2026-11-30T23:00:00Z', patio: { '77201046': 666 } },
+      ],
+    );
+    expect(marcadas).toEqual([]);
   });
 
   it('the window moves forward when the month changes', () => {

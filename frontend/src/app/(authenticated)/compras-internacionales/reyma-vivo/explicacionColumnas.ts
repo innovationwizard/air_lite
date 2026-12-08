@@ -106,7 +106,7 @@ export const EXPLICACIONES = {
     'Suma de las facturas que siguen en tránsito, del mes en curso y del mes anterior. El mes se toma del reloj, en Guatemala.',
     [
       { nombre: 'Factura', cuenta: 'Al cargarla queda EN TRÁNSITO CONFIRMADO y entra con sus cajas.' },
-      { nombre: 'Recibida', cuenta: 'Cuando esa guía se marca recibida, sale de la suma.' },
+      { nombre: 'Recibida', cuenta: 'Cuando esa guía se marca recibida, sale de la suma. Una guía de San José se marca cuando el patio sube por todas sus cajas, y esa marca se queda aunque después el patio baje.' },
       { nombre: 'Meses', cuenta: 'Entran el mes de hoy y el mes anterior. Al cambiar el mes, el más viejo sale solo.' },
       { nombre: 'Entrega directa', cuenta: 'No entra. Sigue en su propia columna.' },
     ],
