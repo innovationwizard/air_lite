@@ -11,7 +11,7 @@ reaching the reabastecimiento table with sales velocity.
 
 Odoo XML-RPC convention: empty fields come back as ``False``, not '' or None.
 """
-from odoo_sync_reabastecimiento import plan_catalog_rows
+from odoo_sync_reabastecimiento import plan_catalog_rows, plan_name_repairs
 
 
 def _odoo(**over):
@@ -95,6 +95,34 @@ def test_code_less_product_never_enters_the_product_map():
     what keeps 'Descuento' off Wilmer's table."""
     by_odoo_id, _, _, _ = plan_catalog_rows([_odoo(id=2364, default_code=False)], {}, {})
     assert by_odoo_id == {}
+
+
+def test_name_repair_copies_the_ficha_title_onto_the_stored_row():
+    """Wilmer, 2026-12-09: Descripción is Nombre del producto. 77202249 stayed
+    BANDEJA VERDULERA after the ficha was renamed."""
+    odoo = [_odoo(default_code='77202249', name='BANDEJA No. 31 NEGRA MC 10/100')]
+    repairs = plan_name_repairs(odoo, {'77202249': 172}, {172: 'BANDEJA VERDULERA 5x7 GP 1/1000 NEGRA'})
+    assert repairs == [(172, 'BANDEJA No. 31 NEGRA MC 10/100')]
+
+
+def test_name_repair_skips_a_title_that_already_matches():
+    odoo = [_odoo(default_code='77205001', name='BANDEJA 2P TERMO FOM BIO 10/50')]
+    assert plan_name_repairs(
+        odoo, {'77205001': 4}, {4: 'BANDEJA 2P TERMO FOM BIO 10/50'}) == []
+
+
+def test_name_repair_keeps_the_stored_title_when_odoo_name_is_blank():
+    """XML-RPC uses False for an empty char. That is not a rename."""
+    odoo = [_odoo(default_code='77205001', name=False)]
+    assert plan_name_repairs(odoo, {'77205001': 4}, {4: 'BANDEJA 2P TERMO FOM BIO 10/50'}) == []
+
+
+def test_name_repair_ignores_a_sku_we_do_not_store_and_truncates():
+    long_name = 'N' * 300
+    odoo = [_odoo(id=1, default_code='NEW', name=long_name),
+            _odoo(id=2, default_code='OLD', name='  ' + long_name + '  ')]
+    repairs = plan_name_repairs(odoo, {'OLD': 9}, {9: 'corto'})
+    assert repairs == [(9, 'N' * 255)]
 
 
 def test_mixed_catalog_partitions_every_record():

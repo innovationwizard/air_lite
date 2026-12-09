@@ -471,11 +471,40 @@ def plan_catalog_rows(odoo_products, by_sku, stored_oid_by_row):
     return by_odoo_id, oid_repairs, new_rows, no_sku
 
 
+def plan_name_repairs(odoo_products, by_sku, stored_name_by_row):
+    """Nombre del producto on the ficha, for SKUs already stored. Pure — no I/O.
+
+    Wilmer, 2026-12-09: Descripción is that title. It was copied once, when the
+    row was inserted, so a later edit on the form never reached the grid.
+    Returns (supabase id, name) for rows whose stored name differs. The name
+    is truncated to the products.name column (varchar 255). A blank Odoo name
+    is not a title — the stored one stays. The first Odoo record for a SKU
+    wins, same rule as the stored row.
+    """
+    seen = set()
+    repairs = []
+    for p in odoo_products:
+        sku = p.get('default_code') or None
+        if not sku or sku not in by_sku or sku in seen:
+            continue
+        seen.add(sku)
+        # XML-RPC sends False for an empty char field.
+        label = (p.get('name') or '').strip()
+        if not label:
+            continue
+        label = label[:255]
+        row_id = by_sku[sku]
+        if (stored_name_by_row.get(row_id) or '') != label:
+            repairs.append((row_id, label))
+    return repairs
+
+
 def sync_catalog(execute, issues, dry_run):
     """Insert-missing products/suppliers/product_suppliers. Existing rows are
     left alone (the running app reads them; mismatches become issues) except
-    for two integration/live-state fields repaired in place: odoo_id (stale
-    build ids) and purchase_ok (Odoo's live "Can be Purchased" flag).
+    for three fields repaired in place: odoo_id (stale build ids), purchase_ok
+    (Odoo's live "Can be Purchased" flag), and name (Nombre del producto on
+    the ficha — Wilmer, 2026-12-09).
     Returns (odoo_pid -> supabase product id, sku -> odoo id, odoo product
     count, inserted count, names of products with no default_code). The names
     are the full list Wilmer's page shows; they are never inserted."""
@@ -503,7 +532,7 @@ def sync_catalog(execute, issues, dry_run):
     # Without it PostgREST's page order is undefined, and the review list on
     # Wilmer's page (which also walks products by id) would point at a
     # different row than the one this sync keeps.
-    existing = sb_get_all('products?select=id,odoo_id,sku,purchase_ok&order=id.asc')
+    existing = sb_get_all('products?select=id,odoo_id,sku,purchase_ok,name&order=id.asc')
     by_sku, dup_skus = {}, 0
     for p in existing:
         if p['sku']:
@@ -513,6 +542,7 @@ def sync_catalog(execute, issues, dry_run):
                 by_sku[p['sku']] = p['id']
     stored_oid_by_row = {p['id']: p['odoo_id'] for p in existing}
     stored_purchase_ok_by_row = {p['id']: p['purchase_ok'] for p in existing}
+    stored_name_by_row = {p['id']: p.get('name') or '' for p in existing}
     if dup_skus:
         issues.add('warning', 'product',
                    f'{dup_skus} duplicate SKUs already present in Supabase products '
@@ -551,12 +581,11 @@ def sync_catalog(execute, issues, dry_run):
                 sb_request('PATCH', f'products?id=eq.{row_id}', {'odoo_id': oid})
 
     # purchase_ok tracks Odoo's "Can be Purchased" checkbox and drives the
-    # solo-comprables filter on the live table — unlike name/category/cost
-    # (fixed once inserted, per this function's docstring), a product going
-    # non-purchasable is exactly the change that filter exists to surface, so
-    # staleness here would silently defeat it. Same targeted-PATCH mechanism
-    # as the odoo_id repair above: existing SKU-matched rows only, one PATCH
-    # per row that actually drifted.
+    # solo-comprables filter on the live table — unlike category/cost (fixed
+    # once inserted), a product going non-purchasable is exactly the change
+    # that filter exists to surface, so staleness here would silently defeat
+    # it. Same targeted-PATCH mechanism as the odoo_id repair above: existing
+    # SKU-matched rows only, one PATCH per row that actually drifted.
     purchase_ok_repairs = []
     for p in odoo_products:
         sku = p.get('default_code') or None
@@ -572,6 +601,17 @@ def sync_catalog(execute, issues, dry_run):
         if not dry_run:
             for row_id, val in purchase_ok_repairs:
                 sb_request('PATCH', f'products?id=eq.{row_id}', {'purchase_ok': val})
+
+    # Nombre del producto. Descripción reads products.name, so this PATCH is
+    # what moves the grid. Blank names are left untouched inside
+    # plan_name_repairs.
+    name_repairs = plan_name_repairs(odoo_products, by_sku, stored_name_by_row)
+    if name_repairs:
+        issues.add('info', 'product',
+                   f'{len(name_repairs)} product names updated from Odoo')
+        if not dry_run:
+            for row_id, label in name_repairs:
+                sb_request('PATCH', f'products?id=eq.{row_id}', {'name': label})
 
     if new_rows:
         issues.add('info', 'product',
