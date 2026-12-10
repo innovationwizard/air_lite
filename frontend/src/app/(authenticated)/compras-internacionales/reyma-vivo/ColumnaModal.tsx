@@ -18,9 +18,18 @@ const MENOS = '\u2212';
 
 /**
  * Fila permanente bajo el texto del encabezado. El signo menos no es pastilla:
- * separa lo que se suma de lo que se resta.
+ * separa lo que se suma de lo que se resta. Cada pastilla se prende y se apaga
+ * en la sesión; apagada es la misma pastilla con menos opacidad.
  */
-function PillsEncabezado({ tokens }: { tokens: readonly string[] }) {
+function PillsEncabezado({
+  tokens,
+  off,
+  onToggle,
+}: {
+  tokens: readonly string[];
+  off?: ReadonlySet<string>;
+  onToggle?: (etiqueta: string) => void;
+}) {
   return (
     <span className="mt-0.5 flex flex-nowrap items-center justify-start gap-0.5 font-normal">
       {tokens.map((token, i) =>
@@ -28,6 +37,19 @@ function PillsEncabezado({ tokens }: { tokens: readonly string[] }) {
           <span key={i} className="px-0.5 text-[10px] font-medium leading-none text-gray-600">
             {MENOS}
           </span>
+        ) : onToggle ? (
+          <button
+            key={`${token}-${i}`}
+            type="button"
+            aria-pressed={!(off?.has(token))}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle(token);
+            }}
+            className={`${PASTILLA} cursor-pointer${off?.has(token) ? ' opacity-40' : ''}`}
+          >
+            {token}
+          </button>
         ) : (
           <span key={`${token}-${i}`} className={PASTILLA}>
             {token}
@@ -49,6 +71,8 @@ export function ThCol({
   colSpan,
   className,
   pills,
+  pillsOff,
+  onPill,
   children,
 }: {
   id: ColumnaId;
@@ -56,6 +80,8 @@ export function ThCol({
   colSpan?: number;
   className?: string;
   pills?: readonly string[];
+  pillsOff?: ReadonlySet<string>;
+  onPill?: (etiqueta: string) => void;
   children: ReactNode;
 }) {
   const abrir = useAbrirColumna();
@@ -75,7 +101,7 @@ export function ThCol({
       >
         {children}
       </button>
-      {conPills && pills && <PillsEncabezado tokens={pills} />}
+      {conPills && pills && <PillsEncabezado tokens={pills} off={pillsOff} onToggle={onPill} />}
     </th>
   );
 }

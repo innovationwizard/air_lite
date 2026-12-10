@@ -35,6 +35,17 @@ import { conciliar, type Enlace, type Excepcion } from './conciliacion';
 import { diasHabilesDe, resolverEta } from './eta';
 import { ColumnaProvider, ThCol } from './ColumnaModal';
 import type { ColumnaId } from './explicacionColumnas';
+import {
+  alternarPastilla,
+  apagadasDeColumna,
+  clavePastilla,
+  confirmadoPorCodigo,
+  filaModeloConPills,
+  filaMrpSjConPills,
+  filasRegionalesConPills,
+  vistaTieneApagadas,
+  type VistaPastillas,
+} from './pillsColumna';
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -132,6 +143,48 @@ function textoCantidad(
 /** Capacidad usable de furgón. null, 0 o NaN no se sustituyen por 100 m³. */
 function capacidadUsable(n: number | null | undefined): n is number {
   return typeof n === 'number' && Number.isFinite(n) && n > 0;
+}
+
+function pastilla(
+  vista: VistaPastillas,
+  columna: string,
+  apagadas: ReadonlySet<string>,
+  alternar: (vista: VistaPastillas, columna: string, etiqueta: string) => void,
+) {
+  return {
+    pillsOff: apagadasDeColumna(apagadas, vista, columna),
+    onPill: (etiqueta: string) => alternar(vista, columna, etiqueta),
+  };
+}
+
+function vistoDe(row: VivoRow) {
+  return {
+    transito: row.transito,
+    transitoNoConfirmado: row.transitoNoConfirmado ?? 0,
+    entregaDirecta: row.entregaDirecta,
+  };
+}
+
+/** MRP semanal con las mismas reglas de capacidad que la vista en vivo. */
+function armarMrp(rows: VivoRow[], payload: ReymaVivoPayload, ventasByCod: Map<string, VentasRow>) {
+  const modeloByCod = new Map(rows.map((r) => [r.cod, r]));
+  const capMotor = capacidadUsable(payload.config.capacidadM3) ? payload.config.capacidadM3 : null;
+  const mrpData = {
+    mrp: {
+      titulo: '',
+      leyenda: '',
+      capacidadM3: capMotor ?? 1,
+      codFurgonCompleto: capMotor ? payload.config.codFurgonCompleto : '\u0000',
+      rows: rows.map((r) => ({
+        cod: r.cod,
+        furgon: null,
+        inZ2Range: true,
+        inDespacho: true,
+      })),
+      furgonDias: [],
+    },
+  } as unknown as ReymaData;
+  return computeMrp(mrpData, modeloByCod, ventasByCod, {});
 }
 function m3(n: number): string {
   return fmt(n, 2);
@@ -340,6 +393,10 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
   const [cantidadDraft, setCantidadDraft] = useState<Record<string, string>>({});
   const [columnaAbierta, setColumnaAbierta] = useState<ColumnaId | null>(null);
   const cerrarColumna = useCallback(() => setColumnaAbierta(null), []);
+  const [apagadas, setApagadas] = useState<ReadonlySet<string>>(() => new Set());
+  const alternar = useCallback((vista: VistaPastillas, columna: string, etiqueta: string) => {
+    setApagadas((prev) => alternarPastilla(prev, clavePastilla(vista, columna, etiqueta)));
+  }, []);
 
   const load = useCallback(() => {
     fetch(`/api/compras-internacionales/reyma?modelo=${encodeURIComponent(modelo)}`)
@@ -419,10 +476,10 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
   const computed = useMemo(() => {
     if (!payload) return null;
     const ventasByCod = new Map<string, VentasRow>(payload.ventas.map((v) => [v.cod, v]));
-    const modeloByCod = new Map(payload.rows.map((r) => [r.cod, r]));
     const der = payload.rows.map((r) => ({
       row: r,
       d: modeloDerived(r, ventasByCod),
+      visto: vistoDe(r),
     }));
     // MRP through the SAME engine: no furgón assignments yet (bin-packing = L3),
     // so W/X compute and furgón/día stay null. Type assertion documented: computeMrp
@@ -430,31 +487,37 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
     // Sin capacidad no se redondea el código de furgón completo contra 100 m³.
     // El motor exige un número; con el código dedicado en blanco ese número no
     // entra en ninguna fila. Reyma trae 100 y su código, y el cálculo no se mueve.
-    const capMotor = capacidadUsable(payload.config.capacidadM3)
-      ? payload.config.capacidadM3
-      : null;
-    const mrpData = {
-      mrp: {
-        titulo: '',
-        leyenda: '',
-        capacidadM3: capMotor ?? 1,
-        codFurgonCompleto: capMotor ? payload.config.codFurgonCompleto : '\u0000',
-        rows: payload.rows.map((r) => ({
-          cod: r.cod,
-          furgon: null,
-          inZ2Range: true,
-          inDespacho: true,
-        })),
-        furgonDias: [],
-      },
-    } as unknown as ReymaData;
-    const mrp = computeMrp(mrpData, modeloByCod, ventasByCod, {});
+    const mrp = armarMrp(payload.rows, payload, ventasByCod);
     const mrpSorted = [...mrp.rows].sort((a, b) => a.l - b.l);
     const totCajas = der.reduce((a, x) => a + x.d.u, 0);
     const totM3 = der.reduce((a, x) => a + x.d.v, 0);
     const criticos = mrp.rows.filter((r) => r.l < 2).length;
     return { ventasByCod, der, mrpSorted, totCajas, totM3, criticos };
   }, [payload]);
+
+  const numeros = useMemo(() => {
+    if (!computed || !payload || apagadas.size === 0) return computed;
+    const modeloOff = vistaTieneApagadas(apagadas, 'modelo');
+    const sjOff = vistaTieneApagadas(apagadas, 'SJ');
+    if (!modeloOff && !sjOff) return computed;
+    let { der, totCajas, totM3, mrpSorted, criticos } = computed;
+    if (modeloOff) {
+      const confirmado = confirmadoPorCodigo(payload.facturasPdf);
+      const cero: { SJ: number; ZAC: number; PET: number } = { SJ: 0, ZAC: 0, PET: 0 };
+      der = payload.rows.map((r) => {
+        const visto = filaModeloConPills(r, apagadas, confirmado.get(r.cod) ?? cero);
+        return { row: r, d: modeloDerived(visto, computed.ventasByCod), visto: vistoDe(visto) };
+      });
+      totCajas = der.reduce((a, x) => a + x.d.u, 0);
+      totM3 = der.reduce((a, x) => a + x.d.v, 0);
+    }
+    if (sjOff) {
+      const mrp = armarMrp(payload.rows.map((r) => filaMrpSjConPills(r, apagadas)), payload, computed.ventasByCod);
+      mrpSorted = [...mrp.rows].sort((a, b) => a.l - b.l);
+      criticos = mrp.rows.filter((r) => r.l < 2).length;
+    }
+    return { ...computed, der, totCajas, totM3, mrpSorted, criticos };
+  }, [computed, payload, apagadas]);
 
   if (error) {
     return (
@@ -465,7 +528,7 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
       </div>
     );
   }
-  if (!payload || !computed) {
+  if (!payload || !computed || !numeros) {
     return (
       <div className="p-6 flex items-center gap-2 text-sm text-slate-500">
         <Activity className="h-4 w-4 animate-pulse" /> Cargando datos en vivo…
@@ -514,14 +577,14 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
       <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
           { label: 'Productos en alcance', value: fmt(payload.rows.length) },
-          { label: 'Pedido óptimo total (cajas)', value: fmt(computed.totCajas) },
+          { label: 'Pedido óptimo total (cajas)', value: fmt(numeros.totCajas) },
           {
             label: 'Volumen pedido (m³ / furgones)',
             value: capacidadUsable(payload.config.capacidadM3)
-              ? `${m3(computed.totM3)} / ${fmt(Math.ceil(computed.totM3 / payload.config.capacidadM3))}`
-              : `${m3(computed.totM3)} m³ · capacidad sin definir`,
+              ? `${m3(numeros.totM3)} / ${fmt(Math.ceil(numeros.totM3 / payload.config.capacidadM3))}`
+              : `${m3(numeros.totM3)} m³ · capacidad sin definir`,
           },
-          { label: 'Críticos (< 2 semanas)', value: fmt(computed.criticos) },
+          { label: 'Críticos (< 2 semanas)', value: fmt(numeros.criticos) },
         ].map((k) => (
           <div key={k.label} className="rounded-lg border border-slate-200 bg-white px-3 py-2">
             <div className="text-[11px] text-slate-500">{k.label}</div>
@@ -549,23 +612,27 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
       {tab === 'modelo' && (
         <TabModelo
           payload={payload}
-          computed={computed}
+          computed={{ ...computed, der: numeros.der }}
           flash={flash}
           onSaved={load}
           soloLectura={soloLectura}
+          apagadas={apagadas}
+          alternar={alternar}
         />
       )}
       {tab === 'pedido' && <TabPedido payload={payload} computed={computed} flash={flash} onSaved={load} soloLectura={soloLectura} />}
       {tab === 'mrp' && (
         <TabMrp
           payload={payload}
-          mrpSorted={computed.mrpSorted}
+          mrpSorted={numeros.mrpSorted}
           flash={flash}
           onSaved={load}
           soloLectura={soloLectura}
           cantidadDraft={cantidadDraft}
           onCantidad={(codigo, valor) => setCantidadDraft((prev) => ({ ...prev, [codigo]: valor }))}
           onCantidadBlur={(codigo, valor) => { void commitCantidad(codigo, valor); }}
+          apagadas={apagadas}
+          alternar={alternar}
         />
       )}
       {tab === 'nc' && <TabNc payload={payload} flash={flash} onSaved={load} soloLectura={soloLectura} />}
@@ -577,9 +644,15 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
   );
 }
 
+interface VistoColumna {
+  transito: number;
+  transitoNoConfirmado: number;
+  entregaDirecta: number;
+}
+
 interface Computed {
   ventasByCod: Map<string, VentasRow>;
-  der: Array<{ row: VivoRow; d: ReturnType<typeof modeloDerived> }>;
+  der: Array<{ row: VivoRow; d: ReturnType<typeof modeloDerived>; visto: VistoColumna }>;
   mrpSorted: MrpDerived[];
   totCajas: number;
   totM3: number;
@@ -594,12 +667,16 @@ function TabModelo({
   flash,
   onSaved,
   soloLectura,
+  apagadas,
+  alternar,
 }: {
   payload: ReymaVivoPayload;
   computed: Computed;
   flash: (m: string) => void;
   onSaved: () => void;
   soloLectura: boolean;
+  apagadas: ReadonlySet<string>;
+  alternar: (vista: VistaPastillas, columna: string, etiqueta: string) => void;
 }) {
   // C3: búsqueda, filtro por categoría, agrupar, ordenar por nivel (pedidos de Alexis en la demo)
   const [q, setQ] = useState('');
@@ -691,12 +768,12 @@ function TabModelo({
               <ThCol id="stock.zac" align="right">Zacapa</ThCol>
               <ThCol id="stock.pat" align="right">Patios</ThCol>
               <ThCol id="pxs" align="right">PxS (≤8d)</ThCol>
-              <ThCol id="modelo.invDisp" align="right" pills={['SJ', 'Z11', 'PET', 'ZAC', 'PAT', '\u2212', 'PxS']}>Inv. Disp.</ThCol>
-              <ThCol id="transito" align="right" pills={['SJ', 'ZAC', 'PET']}>Tránsito</ThCol>
+              <ThCol id="modelo.invDisp" align="right" pills={['SJ', 'Z11', 'PET', 'ZAC', 'PAT', '\u2212', 'PxS']} {...pastilla('modelo', 'modelo.invDisp', apagadas, alternar)}>Inv. Disp.</ThCol>
+              <ThCol id="transito" align="right" pills={['SJ', 'ZAC', 'PET']} {...pastilla('modelo', 'transito', apagadas, alternar)}>Tránsito</ThCol>
               <th className="w-5 px-0" />
-              <ThCol id="transitoNoConfirmado" align="right" pills={['SJ']}>Tránsito no conf.</ThCol>
+              <ThCol id="transitoNoConfirmado" align="right" pills={['SJ']} {...pastilla('modelo', 'transitoNoConfirmado', apagadas, alternar)}>Tránsito no conf.</ThCol>
               <th className="w-5 px-0" />
-              <ThCol id="entregaDirecta" align="right" pills={['ED']}>Ent. Directa</ThCol>
+              <ThCol id="entregaDirecta" align="right" pills={['ED']} {...pastilla('modelo', 'entregaDirecta', apagadas, alternar)}>Ent. Directa</ThCol>
               <ThCol id="proyeccion" align="right">Proyección</ThCol>
               <ThCol id="modelo.stockSeg" align="right">Stock Seg.</ThCol>
               <ThCol id="modelo.pedidoOptimo" align="right">Pedido Óptimo</ThCol>
@@ -704,7 +781,7 @@ function TabModelo({
             </tr>
           </thead>
           <tbody>
-            {visibles.map(({ row: r, d }) => {
+            {visibles.map(({ row: r, d, visto }) => {
               const header =
                 agrupar && r.cat !== lastCat ? (
                   <tr key={`h-${r.cat}`} className="bg-emerald-50">
@@ -758,11 +835,11 @@ function TabModelo({
                   {qty(r.psx)}
                 </td>
                 <td className={`${TDR} font-medium ${d.n < 0 ? 'text-red-600' : ''}`}>{qty(d.n)}</td>
-                <td className={TDR}>{qty(r.transito)}</td>
+                <td className={TDR}>{qty(visto.transito)}</td>
                 <CeldaInfoTransito titulo={`Tránsito confirmado · ${r.clave || r.cod}`} filas={filasTransitoConfirmado(payload.facturasPdf, r.cod)} />
-                <td className={TDR}>{r.transitoNoConfirmado ? qty(r.transitoNoConfirmado) : ''}</td>
+                <td className={TDR}>{visto.transitoNoConfirmado ? qty(visto.transitoNoConfirmado) : ''}</td>
                 <CeldaInfoTransito titulo={`Tránsito no confirmado · ${r.clave || r.cod}`} filas={filasTransitoNoConfirmado(payload.transitoNoConfirmadoLineas ?? [], r.cod)} />
-                <td className={TDR}>{r.entregaDirecta ? qty(r.entregaDirecta) : ''}</td>
+                <td className={TDR}>{visto.entregaDirecta ? qty(visto.entregaDirecta) : ''}</td>
                 <td className={TDR}>
                   <span className="inline-flex items-center gap-1">
                     {r.proyOverride && r.proyeccionInfo && (
@@ -844,6 +921,8 @@ function TabMrp({
   cantidadDraft,
   onCantidad,
   onCantidadBlur,
+  apagadas,
+  alternar,
 }: {
   payload: ReymaVivoPayload;
   mrpSorted: MrpDerived[];
@@ -853,6 +932,8 @@ function TabMrp({
   cantidadDraft: Record<string, string>;
   onCantidad: (codigo: string, valor: string) => void;
   onCantidadBlur: (codigo: string, valor: string) => void;
+  apagadas: ReadonlySet<string>;
+  alternar: (vista: VistaPastillas, columna: string, etiqueta: string) => void;
 }) {
   const [bodega, setBodega] = useState<'SJ' | 'ZAC' | 'PET' | 'Z11'>('SJ');
   const [objetivo, setObjetivo] = useState(OBJETIVO_SEMANAS_REGIONAL_DEFAULT);
@@ -916,8 +997,8 @@ function TabMrp({
     () =>
       bodega === 'SJ'
         ? null
-        : mrpRegional(payload.rows, bodega, objetivo, payload.config.capacidadM3),
-    [payload, bodega, objetivo],
+        : mrpRegional(filasRegionalesConPills(payload.rows, bodega, apagadas), bodega, objetivo, payload.config.capacidadM3),
+    [payload, bodega, objetivo, apagadas],
   );
 
   return (
@@ -980,9 +1061,9 @@ function TabMrp({
                   <ThCol id="codigo">Código</ThCol>
                   <ThCol id="clave">Clave</ThCol>
                   <ThCol id="descripcion">Descripción</ThCol>
-                  <ThCol id="regional.inv" align="right" pills={[bodega]}>Inv. bodega</ThCol>
+                  <ThCol id="regional.inv" align="right" pills={[bodega]} {...pastilla(bodega, 'regional.inv', apagadas, alternar)}>Inv. bodega</ThCol>
                   <ThCol id="regional.pxs" align="right">PxS (≤8d)</ThCol>
-                  <ThCol id="regional.transito" align="right" pills={[bodega]}>Tránsito</ThCol>
+                  <ThCol id="regional.transito" align="right" pills={[bodega]} {...pastilla(bodega, 'regional.transito', apagadas, alternar)}>Tránsito</ThCol>
                   <ThCol id="regional.neto" align="right">Neto</ThCol>
                   <ThCol id="regional.prom" align="right">Prom. mensual</ThCol>
                   <ThCol id="escribirCantidad" align="right">Escribir Cantidad</ThCol>
@@ -1050,10 +1131,10 @@ function TabMrp({
               <ThCol id="codigo">Código</ThCol>
               <ThCol id="clave">Clave</ThCol>
               <ThCol id="descripcion">Descripción</ThCol>
-              <ThCol id="mrp.invDispBodega" align="right" pills={['SJ', 'PAT', '\u2212', 'PxS']}>Inv Disp Bodega</ThCol>
-              <ThCol id="mrp.transito" align="right" pills={['SJ']}>Tránsito</ThCol>
+              <ThCol id="mrp.invDispBodega" align="right" pills={['SJ', 'PAT', '\u2212', 'PxS']} {...pastilla('SJ', 'mrp.invDispBodega', apagadas, alternar)}>Inv Disp Bodega</ThCol>
+              <ThCol id="mrp.transito" align="right" pills={['SJ']} {...pastilla('SJ', 'mrp.transito', apagadas, alternar)}>Tránsito</ThCol>
               <th className="w-5 px-0" />
-              <ThCol id="transitoNoConfirmado" align="right" pills={['SJ']}>Tránsito no conf.</ThCol>
+              <ThCol id="transitoNoConfirmado" align="right" pills={['SJ']} {...pastilla('SJ', 'transitoNoConfirmado', apagadas, alternar)}>Tránsito no conf.</ThCol>
               <th className="w-5 px-0" />
               <ThCol id="mrp.invNeto" align="right">Inv Neto</ThCol>
               <ThCol id="mrp.promMensual" align="right">Prom Mensual</ThCol>
