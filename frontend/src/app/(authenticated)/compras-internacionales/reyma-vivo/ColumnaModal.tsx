@@ -10,38 +10,72 @@ export function useAbrirColumna(): (id: ColumnaId) => void {
   return useContext(AbrirColumna);
 }
 
+/** Pastilla neutra ya usada en las tablas del proyecto. */
+const PASTILLA =
+  'inline-flex items-center rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-gray-600';
+
+const MENOS = '\u2212';
+
 /**
- * Un clic en el encabezado abre la cuenta de esa columna. El botón conserva
- * la alineación del encabezado y no ordena la tabla.
+ * Fila permanente bajo el texto del encabezado. El signo menos no es pastilla:
+ * separa lo que se suma de lo que se resta.
+ */
+function PillsEncabezado({ tokens }: { tokens: readonly string[] }) {
+  return (
+    <span className="mt-0.5 flex flex-nowrap items-center justify-start gap-0.5 font-normal">
+      {tokens.map((token, i) =>
+        token === MENOS ? (
+          <span key={i} className="px-0.5 text-[10px] font-medium leading-none text-gray-600">
+            {MENOS}
+          </span>
+        ) : (
+          <span key={`${token}-${i}`} className={PASTILLA}>
+            {token}
+          </span>
+        ),
+      )}
+    </span>
+  );
+}
+
+/**
+ * Un clic en el encabezado abre la cuenta de esa columna. El botón no ordena
+ * la tabla. `pills` queda siempre visible bajo el texto: el rótulo y las
+ * pastillas comparten el borde izquierdo, fuera del diálogo.
  */
 export function ThCol({
   id,
   align = 'left',
   colSpan,
   className,
+  pills,
   children,
 }: {
   id: ColumnaId;
   align?: 'left' | 'right' | 'center';
   colSpan?: number;
   className?: string;
+  pills?: readonly string[];
   children: ReactNode;
 }) {
   const abrir = useAbrirColumna();
   const alignClass = align === 'right' ? 'text-right' : align === 'center' ? 'text-center' : 'text-left';
+  const conPills = Boolean(pills && pills.length > 0);
+  const labelAlign = conPills ? 'text-left' : alignClass;
   return (
     <th
       colSpan={colSpan}
-      className={['px-2 py-1.5 font-semibold whitespace-nowrap', alignClass, className ?? 'text-slate-600'].join(' ')}
+      className={['px-2 py-1.5 font-semibold whitespace-nowrap align-top', labelAlign, className ?? 'text-slate-600'].join(' ')}
     >
       <button
         type="button"
         onClick={() => abrir(id)}
         title="Ver la cuenta de esta columna"
-        className={['block w-full cursor-pointer hover:underline decoration-dotted underline-offset-2', alignClass].join(' ')}
+        className={['block w-full cursor-pointer hover:underline decoration-dotted underline-offset-2', labelAlign].join(' ')}
       >
         {children}
       </button>
+      {conPills && pills && <PillsEncabezado tokens={pills} />}
     </th>
   );
 }

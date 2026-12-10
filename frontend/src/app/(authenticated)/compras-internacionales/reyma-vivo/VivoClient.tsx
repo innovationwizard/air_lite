@@ -691,12 +691,12 @@ function TabModelo({
               <ThCol id="stock.zac" align="right">Zacapa</ThCol>
               <ThCol id="stock.pat" align="right">Patios</ThCol>
               <ThCol id="pxs" align="right">PxS (≤8d)</ThCol>
-              <ThCol id="modelo.invDisp" align="right">Inv. Disp.</ThCol>
-              <ThCol id="transito" align="right">Tránsito</ThCol>
+              <ThCol id="modelo.invDisp" align="right" pills={['SJ', 'Z11', 'PET', 'ZAC', 'PAT', '\u2212', 'PxS']}>Inv. Disp.</ThCol>
+              <ThCol id="transito" align="right" pills={['SJ', 'ZAC', 'PET']}>Tránsito</ThCol>
               <th className="w-5 px-0" />
-              <ThCol id="transitoNoConfirmado" align="right">Tránsito no conf.</ThCol>
+              <ThCol id="transitoNoConfirmado" align="right" pills={['SJ']}>Tránsito no conf.</ThCol>
               <th className="w-5 px-0" />
-              <ThCol id="entregaDirecta" align="right">Ent. Directa</ThCol>
+              <ThCol id="entregaDirecta" align="right" pills={['ED']}>Ent. Directa</ThCol>
               <ThCol id="proyeccion" align="right">Proyección</ThCol>
               <ThCol id="modelo.stockSeg" align="right">Stock Seg.</ThCol>
               <ThCol id="modelo.pedidoOptimo" align="right">Pedido Óptimo</ThCol>
@@ -958,7 +958,7 @@ function TabMrp({
           {mensajeSinPo(payload)}
         </div>
       )}
-      {regional && (
+      {regional && bodega !== 'SJ' && (
         <div className="bg-white rounded-lg border border-slate-200 p-4">
           <div className="mb-2 flex flex-wrap gap-2 text-[11px]">
             <span className="rounded bg-slate-100 px-2 py-1">{fmt(regional.totalCajas)} cajas a pedir</span>
@@ -980,9 +980,9 @@ function TabMrp({
                   <ThCol id="codigo">Código</ThCol>
                   <ThCol id="clave">Clave</ThCol>
                   <ThCol id="descripcion">Descripción</ThCol>
-                  <ThCol id="regional.inv" align="right">Inv. bodega</ThCol>
+                  <ThCol id="regional.inv" align="right" pills={[bodega]}>Inv. bodega</ThCol>
                   <ThCol id="regional.pxs" align="right">PxS (≤8d)</ThCol>
-                  <ThCol id="regional.transito" align="right">Tránsito</ThCol>
+                  <ThCol id="regional.transito" align="right" pills={[bodega]}>Tránsito</ThCol>
                   <ThCol id="regional.neto" align="right">Neto</ThCol>
                   <ThCol id="regional.prom" align="right">Prom. mensual</ThCol>
                   <ThCol id="escribirCantidad" align="right">Escribir Cantidad</ThCol>
@@ -1050,10 +1050,10 @@ function TabMrp({
               <ThCol id="codigo">Código</ThCol>
               <ThCol id="clave">Clave</ThCol>
               <ThCol id="descripcion">Descripción</ThCol>
-              <ThCol id="mrp.invDispBodega" align="right">Inv Disp Bodega</ThCol>
-              <ThCol id="mrp.transito" align="right">Tránsito</ThCol>
+              <ThCol id="mrp.invDispBodega" align="right" pills={['SJ', 'PAT', '\u2212', 'PxS']}>Inv Disp Bodega</ThCol>
+              <ThCol id="mrp.transito" align="right" pills={['SJ']}>Tránsito</ThCol>
               <th className="w-5 px-0" />
-              <ThCol id="transitoNoConfirmado" align="right">Tránsito no conf.</ThCol>
+              <ThCol id="transitoNoConfirmado" align="right" pills={['SJ']}>Tránsito no conf.</ThCol>
               <th className="w-5 px-0" />
               <ThCol id="mrp.invNeto" align="right">Inv Neto</ThCol>
               <ThCol id="mrp.promMensual" align="right">Prom Mensual</ThCol>
