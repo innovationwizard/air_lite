@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, AlertTriangle, Info, RotateCcw, Save, Truck, X } from 'lucide-react';
+import { Activity, AlertTriangle, Info, Save, Truck, X } from 'lucide-react';
 import { syncAgeLabel, syncIsStale } from '@/lib/syncFreshness';
 import {
   computeMrp,
@@ -83,6 +83,50 @@ const TDR = 'px-2 py-1 text-right whitespace-nowrap tabular-nums';
 
 function qty(n: number): string {
   return Number.isInteger(n) ? fmt(n) : fmt(n, 2);
+}
+
+/**
+ * Texto de «Escribir Cantidad». Vacío no es cero: el cero sólo se muestra
+ * cuando hay una corrección guardada cuyo valor es 0, o cuando Alexis lo escribe.
+ * `undefined` = no es un número válido (no se guarda). `null` = celda vacía.
+ */
+function parseCantidad(raw: string): number | null | undefined {
+  const t = raw.trim();
+  if (t === '') return null;
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(t)) return undefined;
+  const n = Number(t);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  return n;
+}
+
+function cajasMesEmpresa(v: VentasRow, anio: number, mes: number): number {
+  const serie = anio === 2024 ? v.v2024 : anio === 2025 ? v.v2025 : anio === 2026 ? v.v2026 : undefined;
+  if (!serie || mes < 1 || mes > serie.length) return 0;
+  return serie[mes - 1] ?? 0;
+}
+
+/** Mismo promedio de meses completos que arma la proyección por defecto en el API. */
+function promedioEmpresa(v: VentasRow, meses: number): number {
+  if (meses < 1) return 0;
+  const ahora = new Date();
+  const anio = ahora.getUTCFullYear();
+  const mes = ahora.getUTCMonth() + 1;
+  let suma = 0;
+  for (let back = 1; back <= meses; back++) {
+    const d = new Date(Date.UTC(anio, mes - 1 - back, 1));
+    suma += cajasMesEmpresa(v, d.getUTCFullYear(), d.getUTCMonth() + 1);
+  }
+  return Math.round(suma / meses);
+}
+
+function textoCantidad(
+  cod: string,
+  draft: Record<string, string>,
+  row: { proyOverride: boolean; proyeccion: number } | undefined,
+): string {
+  if (Object.prototype.hasOwnProperty.call(draft, cod)) return draft[cod];
+  if (row?.proyOverride) return String(row.proyeccion);
+  return '';
 }
 
 /** Capacidad usable de furgón. null, 0 o NaN no se sustituyen por 100 m³. */
@@ -280,8 +324,8 @@ type TabId = (typeof TABS)[number]['id'];
 /**
  * `soloLectura` (2026-09-11) — lo decide la página en el servidor a partir de
  * CAN_EDIT_COMPRAS_INTERNACIONALES. Con él, cada casilla que escribe (precio,
- * proyección, ETA/nota, tarifa NC) se pinta como texto y los botones que
- * persisten (Guardar proyecciones/plan/pedido/NC, Ejecutar conciliación,
+ * Escribir Cantidad, ETA/nota, tarifa NC) se pinta como texto y los botones que
+ * persisten (Guardar plan/pedido/NC, Ejecutar conciliación,
  * Es la misma / No lo es) no existen. Lo que sólo calcula en el navegador
  * (Generar plan/pedido, Imprimir/PDF) se queda: mirar no es operar. El ceo
  * mira el modelo de Alexis sin que un número suyo aparezca como override de
@@ -293,7 +337,7 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
   const [error, setError] = useState<string | null>(null);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>('modelo');
-  const [proyEdits, setProyEdits] = useState<Record<string, number>>({});
+  const [cantidadDraft, setCantidadDraft] = useState<Record<string, string>>({});
   const [columnaAbierta, setColumnaAbierta] = useState<ColumnaId | null>(null);
   const cerrarColumna = useCallback(() => setColumnaAbierta(null), []);
 
@@ -317,13 +361,68 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
     setTimeout(() => setSaveMsg(null), 4000);
   }, []);
 
+  const commitCantidad = useCallback(async (codigo: string, raw: string) => {
+    const parsed = parseCantidad(raw);
+    if (parsed === undefined) {
+      setCantidadDraft((prev) => {
+        if (!Object.prototype.hasOwnProperty.call(prev, codigo)) return prev;
+        const next = { ...prev };
+        delete next[codigo];
+        return next;
+      });
+      return;
+    }
+    const row = payload?.rows.find((r) => r.cod === codigo);
+    if (!payload || !row) return;
+    const persistido: number | null = row.proyOverride ? row.proyeccion : null;
+    setCantidadDraft((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, codigo)) return prev;
+      const next = { ...prev };
+      delete next[codigo];
+      return next;
+    });
+    if (parsed === persistido) return;
+    const previo = {
+      proyeccion: row.proyeccion,
+      proyOverride: row.proyOverride,
+      proyeccionInfo: row.proyeccionInfo,
+    };
+    const ventas = payload.ventas.find((v) => v.cod === codigo);
+    const siguiente = parsed === null
+      ? (ventas ? promedioEmpresa(ventas, payload.config.mesesPromedioMovil) : row.proyeccion)
+      : parsed;
+    setPayload((cur) => cur && ({
+      ...cur,
+      rows: cur.rows.map((r) => r.cod === codigo ? {
+        ...r,
+        proyeccion: siguiente,
+        proyOverride: parsed !== null,
+        proyeccionInfo: parsed !== null ? r.proyeccionInfo : null,
+      } : r),
+    }));
+    const e = await postJson('/api/compras-internacionales/reyma/proyeccion', { codigo, cajas: parsed });
+    if (e) {
+      setPayload((cur) => cur && ({
+        ...cur,
+        rows: cur.rows.map((r) => r.cod === codigo ? { ...r, ...previo } : r),
+      }));
+      setCantidadDraft((prev) => ({ ...prev, [codigo]: raw }));
+      flash(`Error: ${e}`);
+      return;
+    }
+    flash(parsed === null
+      ? `Proyección de ${codigo} vuelve a automática ✓`
+      : `Proyección de ${codigo} → ${parsed} ✓`);
+    load();
+  }, [payload, flash, load]);
+
   const computed = useMemo(() => {
     if (!payload) return null;
     const ventasByCod = new Map<string, VentasRow>(payload.ventas.map((v) => [v.cod, v]));
     const modeloByCod = new Map(payload.rows.map((r) => [r.cod, r]));
     const der = payload.rows.map((r) => ({
       row: r,
-      d: modeloDerived(r, ventasByCod, proyEdits[r.cod]),
+      d: modeloDerived(r, ventasByCod),
     }));
     // MRP through the SAME engine: no furgón assignments yet (bin-packing = L3),
     // so W/X compute and furgón/día stay null. Type assertion documented: computeMrp
@@ -349,13 +448,13 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
         furgonDias: [],
       },
     } as unknown as ReymaData;
-    const mrp = computeMrp(mrpData, modeloByCod, ventasByCod, proyEdits);
+    const mrp = computeMrp(mrpData, modeloByCod, ventasByCod, {});
     const mrpSorted = [...mrp.rows].sort((a, b) => a.l - b.l);
     const totCajas = der.reduce((a, x) => a + x.d.u, 0);
     const totM3 = der.reduce((a, x) => a + x.d.v, 0);
     const criticos = mrp.rows.filter((r) => r.l < 2).length;
     return { ventasByCod, der, mrpSorted, totCajas, totM3, criticos };
-  }, [payload, proyEdits]);
+  }, [payload]);
 
   if (error) {
     return (
@@ -381,7 +480,6 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
   // replaces this line. Past three hours the banner goes amber and says so.
   const syncStale = syncIsStale(payload.sync.finishedAt);
   const syncAge = syncAgeLabel(payload.sync.finishedAt);
-  const nEdits = Object.keys(proyEdits).length;
   // El mismo cliente sirve a Reyma y Carvajal (A4.26): el título sale del
   // modelo que devolvió el API, no de un literal.
   const nombreModelo = `Modelo ${payload?.modelo?.nombre ?? modelo.charAt(0).toUpperCase() + modelo.slice(1)}`;
@@ -392,31 +490,6 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
       <div className="mb-4">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-xl font-bold text-slate-800">{nombreModelo}</h1>
-          {nEdits > 0 && (
-            <>
-              <button
-                onClick={async () => {
-                  const errs: string[] = [];
-                  for (const [codigo, cajas] of Object.entries(proyEdits)) {
-                    const e = await postJson('/api/compras-internacionales/reyma/proyeccion', { codigo, cajas });
-                    if (e) errs.push(`${codigo}: ${e}`);
-                  }
-                  setProyEdits({});
-                  load();
-                  flash(errs.length ? `Errores al guardar: ${errs.join('; ')}` : 'Proyecciones guardadas ✓');
-                }}
-                className="inline-flex items-center gap-1 rounded border border-emerald-500 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
-              >
-                <Save className="h-3 w-3" /> Guardar proyecciones ({nEdits})
-              </button>
-              <button
-                onClick={() => setProyEdits({})}
-                className="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
-              >
-                <RotateCcw className="h-3 w-3" /> Descartar ({nEdits})
-              </button>
-            </>
-          )}
           {saveMsg && <span className="text-xs font-medium text-emerald-700">{saveMsg}</span>}
         </div>
         <div className={`mt-2 rounded-md border px-3 py-2 text-xs ${
@@ -477,13 +550,6 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
         <TabModelo
           payload={payload}
           computed={computed}
-          proyEdits={proyEdits}
-          setProyEdits={setProyEdits}
-          onClearOverride={async (codigo) => {
-            const e = await postJson('/api/compras-internacionales/reyma/proyeccion', { codigo, cajas: null });
-            if (!e) load();
-            flash(e ? `Error: ${e}` : `Proyección de ${codigo} vuelve a automática ✓`);
-          }}
           flash={flash}
           onSaved={load}
           soloLectura={soloLectura}
@@ -491,7 +557,16 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
       )}
       {tab === 'pedido' && <TabPedido payload={payload} computed={computed} flash={flash} onSaved={load} soloLectura={soloLectura} />}
       {tab === 'mrp' && (
-        <TabMrp payload={payload} mrpSorted={computed.mrpSorted} flash={flash} onSaved={load} soloLectura={soloLectura} />
+        <TabMrp
+          payload={payload}
+          mrpSorted={computed.mrpSorted}
+          flash={flash}
+          onSaved={load}
+          soloLectura={soloLectura}
+          cantidadDraft={cantidadDraft}
+          onCantidad={(codigo, valor) => setCantidadDraft((prev) => ({ ...prev, [codigo]: valor }))}
+          onCantidadBlur={(codigo, valor) => { void commitCantidad(codigo, valor); }}
+        />
       )}
       {tab === 'nc' && <TabNc payload={payload} flash={flash} onSaved={load} soloLectura={soloLectura} />}
       {tab === 'cumplimiento' && <TabCumplimiento payload={payload} soloLectura={soloLectura} />}
@@ -516,18 +591,12 @@ interface Computed {
 function TabModelo({
   payload,
   computed,
-  proyEdits,
-  setProyEdits,
-  onClearOverride,
   flash,
   onSaved,
   soloLectura,
 }: {
   payload: ReymaVivoPayload;
   computed: Computed;
-  proyEdits: Record<string, number>;
-  setProyEdits: (e: Record<string, number>) => void;
-  onClearOverride: (codigo: string) => void;
   flash: (m: string) => void;
   onSaved: () => void;
   soloLectura: boolean;
@@ -697,48 +766,16 @@ function TabModelo({
                 <td className={TDR}>
                   <span className="inline-flex items-center gap-1">
                     {r.proyOverride && r.proyeccionInfo && (
-                      <>
-                        <span
-                          className="rounded bg-purple-100 px-1 text-[9px] font-bold text-purple-700"
-                          title={`Override guardado por ${r.proyeccionInfo.autor} (${new Date(r.proyeccionInfo.fecha).toLocaleDateString('es-GT')})`}
-                        >
-                          AJ
-                        </span>
-                        {!soloLectura && (
-                        <button
-                          onClick={() => onClearOverride(r.cod)}
-                          title="Volver a la proyección automática (promedio móvil)"
-                          className="text-slate-400 hover:text-red-600"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                        )}
-                      </>
-                    )}
-                    {soloLectura ? (
-                      <span className="tabular-nums" title={r.proyOverride ? 'Override persistido (AJ)' : `Promedio móvil ${payload.config.mesesPromedioMovil} meses`}>
-                        {qty(r.proyeccion)}
+                      <span
+                        className="rounded bg-purple-100 px-1 text-[9px] font-bold text-purple-700"
+                        title={`Override guardado por ${r.proyeccionInfo.autor} (${new Date(r.proyeccionInfo.fecha).toLocaleDateString('es-GT')})`}
+                      >
+                        AJ
                       </span>
-                    ) : (
-                    <input
-                      type="number"
-                      step="any"
-                      value={proyEdits[r.cod] ?? r.proyeccion}
-                      onChange={(e) =>
-                        setProyEdits({ ...proyEdits, [r.cod]: Number(e.target.value) || 0 })
-                      }
-                      className={`w-20 rounded border px-1 py-0.5 text-right text-xs tabular-nums bg-yellow-50 focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
-                        proyEdits[r.cod] !== undefined ? 'border-amber-500 ring-1 ring-amber-400' : 'border-yellow-300'
-                      }`}
-                      title={
-                        proyEdits[r.cod] !== undefined
-                          ? 'Editado — usa "Guardar proyecciones" arriba para persistir'
-                          : r.proyOverride
-                            ? 'Override persistido (AJ)'
-                            : `Promedio móvil ${payload.config.mesesPromedioMovil} meses — editable ("yo corrijo")`
-                      }
-                    />
                     )}
+                    <span className="tabular-nums" title={r.proyOverride ? 'Override persistido (AJ)' : `Promedio móvil ${payload.config.mesesPromedioMovil} meses`}>
+                      {qty(r.proyeccion)}
+                    </span>
                   </span>
                 </td>
                 <td className={TDR}>{qty(d.r)}</td>
@@ -766,22 +803,63 @@ interface SemanaCorta {
   solosDefinidos?: boolean;
 }
 
+function CeldaEscribirCantidad({
+  valor,
+  soloLectura,
+  onChange,
+  onBlur,
+}: {
+  valor: string;
+  soloLectura: boolean;
+  onChange: (valor: string) => void;
+  onBlur: (valor: string) => void;
+}) {
+  return (
+    <td className={TDR}>
+      {soloLectura ? (
+        <span className="tabular-nums">{valor}</span>
+      ) : (
+        <input
+          type="text"
+          inputMode="decimal"
+          value={valor}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={(e) => onBlur(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          }}
+          className="w-20 rounded border border-yellow-300 bg-yellow-50 px-1 py-0.5 text-right text-xs tabular-nums focus:outline-none focus:ring-1 focus:ring-emerald-400"
+        />
+      )}
+    </td>
+  );
+}
+
 function TabMrp({
   payload,
   mrpSorted,
   flash,
   onSaved,
   soloLectura,
+  cantidadDraft,
+  onCantidad,
+  onCantidadBlur,
 }: {
   payload: ReymaVivoPayload;
   mrpSorted: MrpDerived[];
   flash: (m: string) => void;
   onSaved: () => void;
   soloLectura: boolean;
+  cantidadDraft: Record<string, string>;
+  onCantidad: (codigo: string, valor: string) => void;
+  onCantidadBlur: (codigo: string, valor: string) => void;
 }) {
   const [bodega, setBodega] = useState<'SJ' | 'ZAC' | 'PET' | 'Z11'>('SJ');
   const [objetivo, setObjetivo] = useState(OBJETIVO_SEMANAS_REGIONAL_DEFAULT);
   const orden = useOrdenSaldos(payload);
+  const vivoPorCod = useMemo(() => new Map(payload.rows.map((r) => [r.cod, r])), [payload.rows]);
+  const textoDe = (cod: string) => textoCantidad(cod, cantidadDraft, vivoPorCod.get(cod));
+  const promTintado = (cod: string) => textoDe(cod).trim() !== '';
   const [porFurgon, setPorFurgon] = useState(false);
   const [semanaVista, setSemanaVista] = useState<SemanaCorta | null>(null);
   useEffect(() => {
@@ -907,6 +985,7 @@ function TabMrp({
                   <ThCol id="regional.transito" align="right">Tránsito</ThCol>
                   <ThCol id="regional.neto" align="right">Neto</ThCol>
                   <ThCol id="regional.prom" align="right">Prom. mensual</ThCol>
+                  <ThCol id="escribirCantidad" align="right">Escribir Cantidad</ThCol>
                   <ThCol id="regional.ventaSem" align="right">Venta sem.</ThCol>
                   <ThCol id="regional.pedido" align="right">Pedido</ThCol>
                   <ThCol id="regional.nivel" align="right">Nivel (sem)</ThCol>
@@ -924,7 +1003,13 @@ function TabMrp({
                     <td className={TDR}>{qty(r.psx)}</td>
                     <td className={TDR}>{qty(r.transito)}</td>
                     <td className={`${TDR} font-medium ${r.neto < 0 ? 'text-red-600' : ''}`}>{qty(r.neto)}</td>
-                    <td className={TDR}>{qty(r.proyMensual)}</td>
+                    <td className={`${TDR}${promTintado(r.cod) ? ' bg-red-50' : ''}`}>{qty(r.proyMensual)}</td>
+                    <CeldaEscribirCantidad
+                      valor={textoDe(r.cod)}
+                      soloLectura={soloLectura}
+                      onChange={(valor) => onCantidad(r.cod, valor)}
+                      onBlur={(valor) => onCantidadBlur(r.cod, valor)}
+                    />
                     <td className={TDR}>{qty(r.ventaSem)}</td>
                     <td className={`${TDR} font-semibold ${r.pedido > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
                       {qty(r.pedido)}
@@ -972,6 +1057,7 @@ function TabMrp({
               <th className="w-5 px-0" />
               <ThCol id="mrp.invNeto" align="right">Inv Neto</ThCol>
               <ThCol id="mrp.promMensual" align="right">Prom Mensual</ThCol>
+              <ThCol id="escribirCantidad" align="right">Escribir Cantidad</ThCol>
               <ThCol id="mrp.ventaSem" align="right">Venta Sem.</ThCol>
               <ThCol id="mrp.pedido" align="right">Ped. Opt. Sem.</ThCol>
               <ThCol id="mrp.nivel" align="right">Nivel (sem)</ThCol>
@@ -986,7 +1072,7 @@ function TabMrp({
               if (item.tipo === 'banda') {
                 return (
                   <tr key={`b-${item.no}-${i}`} className="border-t border-slate-300 bg-slate-100">
-                    <td className="px-2 py-1.5 font-semibold text-slate-800" colSpan={19}>
+                    <td className="px-2 py-1.5 font-semibold text-slate-800" colSpan={20}>
                       Furgón {item.no}{item.dia ? ` · ${item.dia}` : ''}{item.dedicado ? ' · solo' : ''}
                       {' · '}{m3(item.totalM3)} m³ · {qty(item.totalCajas)} cajas
                     </td>
@@ -996,7 +1082,7 @@ function TabMrp({
               if (item.tipo === 'titulo') {
                 return (
                   <tr key={`t-${i}`} className="border-t border-amber-200 bg-amber-50">
-                    <td className="px-2 py-1.5 font-semibold text-amber-900" colSpan={19}>{item.texto}</td>
+                    <td className="px-2 py-1.5 font-semibold text-amber-900" colSpan={20}>{item.texto}</td>
                   </tr>
                 );
               }
@@ -1023,7 +1109,13 @@ function TabMrp({
                 <td className={TDR}>{d.gNoConfirmado ? qty(d.gNoConfirmado) : ''}</td>
                 <CeldaInfoTransito titulo={`Tránsito no confirmado · ${d.clave || d.cod}`} filas={filasTransitoNoConfirmado(payload.transitoNoConfirmadoLineas ?? [], d.cod)} />
                 <td className={`${TDR} font-medium ${d.h < 0 ? 'text-red-600' : ''}`}>{qty(d.h)}</td>
-                <td className={TDR}>{qty(d.i)}</td>
+                <td className={`${TDR}${promTintado(d.cod) ? ' bg-red-50' : ''}`}>{qty(d.i)}</td>
+                <CeldaEscribirCantidad
+                  valor={textoDe(d.cod)}
+                  soloLectura={soloLectura}
+                  onChange={(valor) => onCantidad(d.cod, valor)}
+                  onBlur={(valor) => onCantidadBlur(d.cod, valor)}
+                />
                 <td className={TDR}>{qty(d.j)}</td>
                 <td className={`${TDR} font-semibold ${d.k > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>{qty(d.k)}</td>
                 <td className={TDR}>{d.l === 999 ? '—' : d.l.toLocaleString('es-GT', { maximumFractionDigits: 2 })}</td>

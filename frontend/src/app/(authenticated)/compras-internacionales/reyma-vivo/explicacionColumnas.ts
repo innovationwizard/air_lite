@@ -151,7 +151,7 @@ export const EXPLICACIONES = {
       },
       {
         nombre: 'Corrección',
-        cuenta: 'La marca AJ es un número guardado, con autor y fecha. Mientras el campo está en amarillo y todavía no se guarda, Stock de seguridad y Pedido óptimo usan ese número. Al descartar, vuelven al promedio.',
+        cuenta: 'La marca AJ es un número guardado, con autor y fecha. Ese número reemplaza el promedio de esta columna. Si la cantidad se borra, el código vuelve al promedio.',
       },
     ],
   ),
@@ -199,9 +199,13 @@ export const EXPLICACIONES = {
       },
       {
         nombre: 'Con corrección',
-        cuenta: 'Si en el Modelo hay un número guardado (marca AJ) o una edición amarilla todavía sin guardar, esta columna usa ese número.',
+        cuenta: 'Si hay un número guardado (marca AJ), esta columna usa ese número.',
       },
     ],
+  ),
+  escribirCantidad: dato(
+    'Escribir Cantidad',
+    'Número que se guarda al salir de la celda y reemplaza el promedio de dos meses de la proyección de la empresa para este código. La celda vacía no es cero: al salir vacía, la corrección se borra y vuelve el promedio. El cero sólo queda si se escribe 0.',
   ),
   'mrp.transito': calculo(
     'Tránsito',
