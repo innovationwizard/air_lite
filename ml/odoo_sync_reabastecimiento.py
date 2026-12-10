@@ -256,12 +256,19 @@ def _connect_once(attempt):
     return execute
 
 
-def odoo_read_all(execute, model, domain, fields, page=1000):
-    """search_read with offset paging — never trusts a single call to be complete."""
+def odoo_read_all(execute, model, domain, fields, page=1000, context=None):
+    """search_read with offset paging — never trusts a single call to be complete.
+
+    context is forwarded only when the caller passes one. The product.template
+    name read passes es_GT. Every other read leaves it off.
+    """
     out = []
     offset = 0
     while True:
-        batch = execute(model, 'search_read', domain, fields=fields, limit=page, offset=offset)
+        kwargs = {'fields': fields, 'limit': page, 'offset': offset}
+        if context:
+            kwargs['context'] = context
+        batch = execute(model, 'search_read', domain, **kwargs)
         out.extend(batch)
         if len(batch) < page:
             return out
@@ -471,14 +478,34 @@ def plan_catalog_rows(odoo_products, by_sku, stored_oid_by_row):
     return by_odoo_id, oid_repairs, new_rows, no_sku
 
 
-def plan_name_repairs(odoo_products, by_sku, stored_name_by_row):
-    """Nombre del producto on the ficha, for SKUs already stored. Pure — no I/O.
+def apply_template_names(products, templates):
+    """Put product.template name onto each variant. Pure — no I/O.
 
-    Wilmer, 2026-12-09: Descripción is that title. It was copied once, when the
-    row was inserted, so a later edit on the form never reached the grid.
+    The form field is product.template.name (stored). product.product.name is
+    not stored; fields_get reports it related to product_tmpl_id.name.
+    product_tmpl_id arrives as [id, display_name]. A variant with no template,
+    or a template whose name is blank, gets name False.
+    """
+    by_id = {}
+    for t in templates:
+        label = t.get('name')
+        label = label.strip() if isinstance(label, str) else ''
+        if label:
+            by_id[t['id']] = label
+    for p in products:
+        tmpl = p.get('product_tmpl_id')
+        tmpl_id = tmpl[0] if isinstance(tmpl, (list, tuple)) and tmpl else None
+        p['name'] = by_id.get(tmpl_id) or False
+    return products
+
+
+def plan_name_repairs(odoo_products, by_sku, stored_name_by_row):
+    """product.template name for SKUs already stored. Pure — no I/O.
+
+    The caller has already replaced each variant name with the template name.
     Returns (supabase id, name) for rows whose stored name differs. The name
-    is truncated to the products.name column (varchar 255). A blank Odoo name
-    is not a title — the stored one stays. The first Odoo record for a SKU
+    is truncated to the products.name column (varchar 255). A blank name is
+    not a title — the stored one stays. The first Odoo record for a SKU
     wins, same rule as the stored row.
     """
     seen = set()
@@ -503,8 +530,8 @@ def sync_catalog(execute, issues, dry_run):
     """Insert-missing products/suppliers/product_suppliers. Existing rows are
     left alone (the running app reads them; mismatches become issues) except
     for three fields repaired in place: odoo_id (stale build ids), purchase_ok
-    (Odoo's live "Can be Purchased" flag), and name (Nombre del producto on
-    the ficha — Wilmer, 2026-12-09).
+    (Odoo's live "Can be Purchased" flag), and name (product.template name,
+    the stored field behind the form label — 2026-12-10).
     Returns (odoo_pid -> supabase product id, sku -> odoo id, odoo product
     count, inserted count, names of products with no default_code). The names
     are the full list Wilmer's page shows; they are never inserted."""
@@ -513,10 +540,24 @@ def sync_catalog(execute, issues, dry_run):
     # copied onto a brand-new products row; existing rows are never updated
     # from it, and the replenishment math does not use it. New rows store
     # cost as null until the field is readable again.
+    #
+    # Identity stays on product.product (id, default_code). The title does
+    # not: the form Wilmer opened is product.template, and its field name is
+    # stored there. product.product.name is related and not stored.
+    # name is translated. With no language, template 9194 (77202024) returned
+    # the source string. With lang es_GT it returned the form title
+    # MOLD  5" PIE 1/2000 (306-25). The view widget context is empty; the
+    # language is the one that selects the translation. Stock and transit
+    # stay unscoped.
     odoo_products = odoo_read_all(
         execute, 'product.product', [],
-        ['id', 'default_code', 'name', 'list_price', 'uom_id', 'categ_id',
+        ['id', 'default_code', 'product_tmpl_id', 'list_price', 'uom_id', 'categ_id',
          'purchase_ok'])
+    templates = odoo_read_all(
+        execute, 'product.template', [],
+        ['id', 'name'],
+        context={'lang': 'es_GT'})
+    apply_template_names(odoo_products, templates)
     logger.info('Odoo products: %d', len(odoo_products))
 
     # Match by SKU (content) ONLY. Odoo database ids CHANGE on every build
@@ -602,9 +643,9 @@ def sync_catalog(execute, issues, dry_run):
             for row_id, val in purchase_ok_repairs:
                 sb_request('PATCH', f'products?id=eq.{row_id}', {'purchase_ok': val})
 
-    # Nombre del producto. Descripción reads products.name, so this PATCH is
-    # what moves the grid. Blank names are left untouched inside
-    # plan_name_repairs.
+    # product.template name, already copied onto each variant. Descripción
+    # reads products.name, so this PATCH is what moves the grid. Blank names
+    # are left untouched inside plan_name_repairs.
     name_repairs = plan_name_repairs(odoo_products, by_sku, stored_name_by_row)
     if name_repairs:
         issues.add('info', 'product',

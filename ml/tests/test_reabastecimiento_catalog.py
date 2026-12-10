@@ -11,7 +11,9 @@ reaching the reabastecimiento table with sales velocity.
 
 Odoo XML-RPC convention: empty fields come back as ``False``, not '' or None.
 """
-from odoo_sync_reabastecimiento import plan_catalog_rows, plan_name_repairs
+from odoo_sync_reabastecimiento import (
+    apply_template_names, odoo_read_all, plan_catalog_rows, plan_name_repairs,
+)
 
 
 def _odoo(**over):
@@ -95,6 +97,39 @@ def test_code_less_product_never_enters_the_product_map():
     what keeps 'Descuento' off Wilmer's table."""
     by_odoo_id, _, _, _ = plan_catalog_rows([_odoo(id=2364, default_code=False)], {}, {})
     assert by_odoo_id == {}
+
+
+def test_template_name_replaces_the_variant_name():
+    """The stored field is product.template.name. 77202024, template 9194."""
+    products = [{
+        'id': 6520, 'default_code': '77202024',
+        'name': 'Molde P/Pie 5" Plástico ¨1/2000 Hfa',
+        'product_tmpl_id': [9194, '[77202024] Molde P/Pie 5" Plástico ¨1/2000 Hfa'],
+    }]
+    templates = [{'id': 9194, 'name': 'MOLD  5" PIE 1/2000 (306-25)'}]
+    apply_template_names(products, templates)
+    assert products[0]['name'] == 'MOLD  5" PIE 1/2000 (306-25)'
+
+
+def test_template_name_blank_or_missing_does_not_keep_the_variant_name():
+    products = [
+        {'id': 1, 'product_tmpl_id': [10, 'x'], 'name': 'from the variant'},
+        {'id': 2, 'product_tmpl_id': False, 'name': 'from the variant'},
+    ]
+    apply_template_names(products, [{'id': 10, 'name': False}])
+    assert products[0]['name'] is False
+    assert products[1]['name'] is False
+
+
+def test_a_read_without_a_language_does_not_send_one():
+    calls = []
+
+    def execute(model, method, *args, **kwargs):
+        calls.append(kwargs)
+        return []
+
+    odoo_read_all(execute, 'stock.quant', [], ['quantity'])
+    assert 'context' not in calls[0]
 
 
 def test_name_repair_copies_the_ficha_title_onto_the_stored_row():
