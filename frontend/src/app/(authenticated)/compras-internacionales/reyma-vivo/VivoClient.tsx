@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, AlertTriangle, Info, Save, Truck, X } from 'lucide-react';
 import { syncAgeLabel, syncIsStale } from '@/lib/syncFreshness';
 import {
@@ -615,7 +615,16 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
           alternar={alternar}
         />
       )}
-      {tab === 'pedido' && <TabPedido payload={payload} computed={computed} flash={flash} onSaved={load} soloLectura={soloLectura} />}
+      {tab === 'pedido' && (
+        <TabPedido
+          modelo={modelo}
+          payload={payload}
+          computed={computed}
+          flash={flash}
+          onSaved={load}
+          soloLectura={soloLectura}
+        />
+      )}
       {tab === 'mrp' && (
         <TabMrp
           payload={payload}
@@ -1956,13 +1965,62 @@ function mesSiguiente(): string {
 const MESES_ES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
   'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
 
+function lineasDesdeOptimo(computed: Computed): PedidoLinea[] {
+  return computed.der
+    .filter(({ d }) => d.u > 0)
+    .map(({ row: r, d }) => ({
+      codigo: r.cod,
+      clave: r.clave,
+      desc: r.desc || r.prodReyma,
+      cat: r.cat,
+      cajas: d.u,
+      precio: r.precio,
+      cub: r.cub,
+    }))
+    .sort((a, b) => (a.cat === b.cat ? a.codigo.localeCompare(b.codigo) : a.cat.localeCompare(b.cat)));
+}
+
+/** Cajas (and the price copied with them) from the saved payload. Catalog fields stay on the product. */
+function lineasDesdeGuardado(payload: unknown, rows: VivoRow[]): PedidoLinea[] {
+  const porCodigo = new Map(rows.map((r) => [r.cod, r]));
+  const crudo = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? (payload as { lineas?: unknown }).lineas
+    : null;
+  if (!Array.isArray(crudo)) return [];
+  const out: PedidoLinea[] = [];
+  for (const item of crudo) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { codigo?: unknown; cajas?: unknown; precio?: unknown };
+    if (typeof rec.codigo !== 'string' || rec.codigo === '') continue;
+    const row = porCodigo.get(rec.codigo);
+    const cajas = Number(rec.cajas);
+    const precio = Number(rec.precio);
+    out.push({
+      codigo: rec.codigo,
+      clave: row?.clave ?? '',
+      desc: row ? (row.desc || row.prodReyma) : '',
+      cat: row?.cat ?? '',
+      cajas: Number.isFinite(cajas) ? cajas : 0,
+      precio: Number.isFinite(precio) ? precio : (row?.precio ?? 0),
+      cub: row?.cub ?? 0,
+    });
+  }
+  return out;
+}
+
+function payloadPedido(ls: PedidoLinea[]) {
+  return { lineas: ls.map((l) => ({ codigo: l.codigo, cajas: l.cajas, precio: l.precio })) };
+}
+
 function TabPedido({
+  modelo,
   payload,
   computed,
   flash,
   onSaved,
   soloLectura,
 }: {
+  modelo: string;
   payload: ReymaVivoPayload;
   computed: Computed;
   flash: (m: string) => void;
@@ -1971,21 +2029,102 @@ function TabPedido({
 }) {
   const [mes, setMes] = useState<string>(mesSiguiente());
   const [lineas, setLineas] = useState<PedidoLinea[] | null>(null);
+  const rowsRef = useRef(payload.rows);
+  rowsRef.current = payload.rows;
+  const computedRef = useRef(computed);
+  computedRef.current = computed;
+  const trabajos = useRef<Array<{
+    mes: string;
+    lineas: PedidoLinea[];
+    esperan: Array<(error: string | null) => void>;
+  }>>([]);
+  const escribiendo = useRef(false);
+  // A click that changes the lines invalidates a load still in flight, so the
+  // response cannot put Pedido óptimo back on top of what is now on screen.
+  const carga = useRef(0);
+  // Reyma writes each on-screen Cajas change immediately. The queue keeps inserts in order
+  // and folds keystrokes for the same month into the latest snapshot.
+  const escribirPedido = useCallback((mesActual: string, ls: PedidoLinea[]): Promise<string | null> => {
+    const copia = ls.map((l) => ({ ...l }));
+    return new Promise((resolve) => {
+      const cola = trabajos.current;
+      const ultimo = cola[cola.length - 1];
+      if (ultimo && ultimo.mes === mesActual) {
+        ultimo.lineas = copia;
+        ultimo.esperan.push(resolve);
+      } else {
+        cola.push({ mes: mesActual, lineas: copia, esperan: [resolve] });
+      }
+      void drenar();
+    });
+
+    async function drenar() {
+      if (escribiendo.current) return;
+      escribiendo.current = true;
+      try {
+        while (trabajos.current.length > 0) {
+          const job = trabajos.current.shift();
+          if (!job) break;
+          const error = await postJson('/api/compras-internacionales/reyma/pedido', {
+            mes: job.mes,
+            payload: payloadPedido(job.lineas),
+          });
+          for (const done of job.esperan) done(error);
+        }
+      } finally {
+        escribiendo.current = false;
+        if (trabajos.current.length > 0) void drenar();
+      }
+    }
+  }, []);
+
+  const persistirReyma = useCallback((mesActual: string, ls: PedidoLinea[]) => {
+    if (modelo !== 'reyma' || soloLectura) return;
+    void escribirPedido(mesActual, ls).then((error) => {
+      if (error) flash(`Error: ${error}`);
+    });
+  }, [modelo, soloLectura, escribirPedido, flash]);
+
+  useEffect(() => {
+    if (modelo !== 'reyma') return;
+    if (!/^\d{4}-\d{2}-01$/.test(mes)) return;
+    const id = ++carga.current;
+    let cancel = false;
+    setLineas(null);
+    (async () => {
+      try {
+        const r = await fetch(`/api/compras-internacionales/reyma/pedido?mes=${encodeURIComponent(mes)}`);
+        const body = (await r.json().catch(() => ({}))) as {
+          error?: string;
+          pedido?: { payload: unknown } | null;
+        };
+        if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
+        if (cancel || id !== carga.current) return;
+        if (body.pedido) {
+          setLineas(lineasDesdeGuardado(body.pedido.payload, rowsRef.current));
+          return;
+        }
+        const ls = lineasDesdeOptimo(computedRef.current);
+        if (cancel || id !== carga.current) return;
+        setLineas(ls);
+        if (!soloLectura) {
+          const error = await escribirPedido(mes, ls);
+          if (!cancel && id === carga.current && error) flash(`Error: ${error}`);
+        }
+      } catch (e) {
+        if (!cancel && id === carga.current) {
+          flash(e instanceof Error ? e.message : 'No se pudo leer el pedido guardado');
+        }
+      }
+    })();
+    return () => { cancel = true };
+  }, [mes, modelo, soloLectura, escribirPedido, flash]);
 
   const generar = () => {
-    const ls: PedidoLinea[] = computed.der
-      .filter(({ d }) => d.u > 0)
-      .map(({ row: r, d }) => ({
-        codigo: r.cod,
-        clave: r.clave,
-        desc: r.desc || r.prodReyma,
-        cat: r.cat,
-        cajas: d.u,
-        precio: r.precio,
-        cub: r.cub,
-      }))
-      .sort((a, b) => (a.cat === b.cat ? a.codigo.localeCompare(b.codigo) : a.cat.localeCompare(b.cat)));
+    carga.current += 1;
+    const ls = lineasDesdeOptimo(computed);
     setLineas(ls);
+    persistirReyma(mes, ls);
   };
 
   const totales = useMemo(() => {
@@ -2057,10 +2196,12 @@ function TabPedido({
             {!soloLectura && (
             <button
               onClick={async () => {
-                const e = await postJson('/api/compras-internacionales/reyma/pedido', {
-                  mes,
-                  payload: { lineas: lineas.map((l) => ({ codigo: l.codigo, cajas: l.cajas, precio: l.precio })) },
-                });
+                const e = modelo === 'reyma'
+                  ? await escribirPedido(mes, lineas)
+                  : await postJson('/api/compras-internacionales/reyma/pedido', {
+                    mes,
+                    payload: payloadPedido(lineas),
+                  });
                 if (!e) onSaved();
                 flash(e ? `Error: ${e}` : `Pedido de ${mes.slice(0, 7)} guardado ✓`);
               }}
@@ -2128,7 +2269,10 @@ function TabPedido({
                         value={l.cajas}
                         onChange={(e) => {
                           const v = Math.max(0, Number(e.target.value) || 0);
-                          setLineas(lineas.map((x, j) => (j === i ? { ...x, cajas: v } : x)));
+                          const next = lineas.map((x, j) => (j === i ? { ...x, cajas: v } : x));
+                          carga.current += 1;
+                          setLineas(next);
+                          persistirReyma(mes, next);
                         }}
                         className="w-20 rounded border border-yellow-300 bg-yellow-50 px-1 py-0.5 text-right tabular-nums"
                       />
@@ -2138,7 +2282,12 @@ function TabPedido({
                     <td className={TDR}>{m3(l.cajas * l.cub)}</td>
                     <td className={TD}>
                       <button
-                        onClick={() => setLineas(lineas.filter((_x, j) => j !== i))}
+                        onClick={() => {
+                          const next = lineas.filter((_x, j) => j !== i);
+                          carga.current += 1;
+                          setLineas(next);
+                          persistirReyma(mes, next);
+                        }}
                         className="text-slate-400 hover:text-red-600"
                         title="Quitar producto del pedido («yo pueda quitar productos»)"
                       >

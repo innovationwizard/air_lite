@@ -474,10 +474,11 @@ export const EXPLICACIONES = {
 
   'pedido.cajas': calculo(
     'Cajas',
-    'Al generar, el pedido óptimo del Modelo. Después, el número que se escribió en la celda.',
+    'Las cajas guardadas de este mes. Si el mes no tiene orden guardada, el pedido óptimo del Modelo. Después, el número que se escribió en la celda.',
     [
-      { nombre: 'Al generar', cuenta: 'Entran los productos cuyo pedido óptimo es mayor que cero. Las cajas iniciales son ese pedido.' },
-      { nombre: 'Después', cuenta: 'La celda amarilla reemplaza ese número en esta orden. No vuelve a calcular el Modelo.' },
+      { nombre: 'Mes con orden guardada', cuenta: 'Cada línea muestra las cajas que quedaron escritas. No se vuelve a calcular el pedido óptimo.' },
+      { nombre: 'Mes sin orden', cuenta: 'Entran los productos cuyo pedido óptimo es mayor que cero. Las cajas iniciales son ese pedido, y quedan escritas enseguida.' },
+      { nombre: 'Después', cuenta: 'La celda amarilla reemplaza ese número y queda escrita. No vuelve a calcular el Modelo.' },
     ],
   ),
   'pedido.precio': dato(
