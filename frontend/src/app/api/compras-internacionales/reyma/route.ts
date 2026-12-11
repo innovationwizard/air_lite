@@ -540,12 +540,12 @@ export async function GET(request: Request) {
     // Baseline: this month in Guatemala, or the previous one while this month
     // still has no central order. Lines with no month are an old snapshot
     // (the August seed) and are not a baseline.
-    const [mesPrevio, mesActual] = mesesEnTransito();
+    const [mesOrdenPrevio, mesOrdenActual] = mesesEnTransito();
     const lineasDelMes = (clave: string) => poLineasRaw.filter((l) => (l.mes ?? '').slice(0, 7) === clave);
-    const delActual = lineasDelMes(mesActual);
-    const delPrevio = lineasDelMes(mesPrevio);
+    const delActual = lineasDelMes(mesOrdenActual);
+    const delPrevio = lineasDelMes(mesOrdenPrevio);
     const lineasMes = delActual.length > 0 ? delActual : delPrevio;
-    const mesBaseline = delActual.length > 0 ? mesActual : mesPrevio;
+    const mesBaseline = delActual.length > 0 ? mesOrdenActual : mesOrdenPrevio;
     const ordenGlobal = armarOrdenGlobal(lineasMes, mesBaseline, run.finished_at ?? run.started_at);
     // N14 — enlaces vigentes: la última fila por par (folio, bill) manda, y los
     // rechazos NO se publican como enlace (vetan el par, no lo crean). La cola
