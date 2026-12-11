@@ -38,6 +38,10 @@ _Operating contract for AI-assisted development. Attached manually to every sess
 
 ---
 
+## TIME
+
+13. TIME WILL PASS. THE APP CANNOT BE BROKEN BY THE NATURAL PASSAGE OF TIME. ABSOLUTELY NO PART OF THE APP CAN BE BROKEN BY THE NATURAL PASSAGE OF TIME. This is a live production app. A moving window comes from the clock, in a named timezone. A month or a year written into the source, and a one-time seed left as the baseline, are broken the month they go stale. A date that stays true forever may stay. The same ruling is always applied from `.cursor/rules/time-will-pass.mdc`.
+
 ## PRIORITY
 
 When rules conflict: truth → provided context → production safety → best practices → completeness → speed

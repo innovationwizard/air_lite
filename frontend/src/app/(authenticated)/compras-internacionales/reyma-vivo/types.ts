@@ -91,10 +91,14 @@ export interface PoLinea {
   precioUnit: number | null;
 }
 
-/** C7: la orden global configurada (dato, no código — Alexis la registra cada mes). */
+/**
+ * Orden central del mes, tomada de Odoo en cada sincronización.
+ * El mes es el reloj de Guatemala (este mes, o el anterior si este aún no tiene orden).
+ * `poName` junta cada PO-P- confirmada cuya referencia de proveedor nombra ese mes.
+ */
 export interface OrdenGlobal {
   mes: string; // YYYY-MM-01
-  poName: string; // e.g. 'PO-P-3003'
+  poName: string; // one PO, or several joined with ' + '
   autor: string;
   fecha: string;
   lineas: PoLinea[];
@@ -203,7 +207,7 @@ export interface ReymaVivoPayload {
   ncConfig: NcConfig;
   ultimoPlan: PlanGuardado | null;
   ultimoPedido: PedidoGuardado | null;
-  /** C7: PO global del mes + líneas sincronizadas (null si no hay configurada). */
+  /** Orden central del mes en curso (o del anterior si este aún no tiene). Null si ninguna de las dos está en la última sincronización. */
   ordenGlobal: OrdenGlobal | null;
   /** C7/L4: facturas capturadas de los PDFs del proveedor (fuente adelantada). */
   facturasPdf: FacturaPdfLinea[];

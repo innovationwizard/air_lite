@@ -223,15 +223,10 @@ function BarraFill({ fill }: { fill: number }) {
   );
 }
 
-function mensajeSinPo(payload: ReymaVivoPayload): string {
-  const pedido = payload.ultimoPedido;
-  const lineas = (pedido?.payload as { lineas?: unknown[] } | undefined)?.lineas ?? [];
-  if (lineas.length > 0) {
-    return 'Hay un pedido mensual guardado en la app pero ninguna PO global registrada — registra la PO del mes '
-      + '(POST orden-global o pedirle a Jorge) para ver saldos y fill rate contra la orden real de Odoo.';
-  }
-  return 'Sin PO global registrada para el mes — cuando Alexis registre "la orden de agosto es PO-…", la '
-    + 'siguiente sincronización trae sus líneas y aquí aparecen los saldos y el fill rate en vivo.';
+function mensajeSinPo(): string {
+  return 'No hay orden central para este mes ni para el anterior en la última sincronización. '
+    + 'Esa orden es la PO de San José (PO-P-) confirmada en Odoo cuya referencia de proveedor nombra el mes. '
+    + 'El mes lo toma el reloj, en Guatemala. No se registra a mano.';
 }
 
 /**
@@ -295,7 +290,7 @@ function TiraPo({
   if (!orden) {
     return (
       <div className="mb-4 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
-        {mensajeSinPo(payload)}
+        {mensajeSinPo()}
       </div>
     );
   }
@@ -1036,7 +1031,7 @@ function TabMrp({
       </div>
       {bodega !== 'SJ' && !orden && (
         <div className="mb-4 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
-          {mensajeSinPo(payload)}
+          {mensajeSinPo()}
         </div>
       )}
       {regional && bodega !== 'SJ' && (
@@ -1465,7 +1460,7 @@ function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; 
   if (!orden || !datos) {
     return (
       <div className="bg-white rounded-lg border border-slate-200 p-4 text-sm text-slate-600">
-        {mensajeSinPo(payload)}
+        {mensajeSinPo()}
       </div>
     );
   }
@@ -1474,7 +1469,7 @@ function TabCumplimiento({ payload, soloLectura }: { payload: ReymaVivoPayload; 
   return (
     <div className="bg-white rounded-lg border border-slate-200 p-4">
       <h3 className="text-sm font-semibold text-slate-700 mb-1">
-        Saldos y fill rate — orden global {og.poName} ({orden.mes}) · registrada por {og.autor}
+        Saldos y fill rate — orden global {og.poName} ({orden.mes}), tomada de Odoo
       </h3>
       <div className="mb-3 text-[11px] text-slate-500">
         Pedido = líneas de {og.poName} en Odoo (sincronizadas). Facturado = toda factura del mes:

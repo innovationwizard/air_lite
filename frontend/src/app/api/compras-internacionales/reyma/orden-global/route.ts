@@ -3,10 +3,10 @@ import { autor, badRequest, insertRow, withWriteAuth } from '../lib';
 export const dynamic = 'force-dynamic';
 
 /**
- * POST /api/compras-internacionales/reyma/orden-global — register which Odoo PO is the
- * monthly global order (C7 baseline). Body: { mes: 'YYYY-MM', poName: string }.
- * Append-only history; latest row per mes wins (sync + GET resolve it).
- * The sync picks the lines up on its next hourly run.
+ * POST /api/compras-internacionales/reyma/orden-global — append a note of which
+ * Odoo PO someone believed was the month's order. Body: { mes: 'YYYY-MM', poName }.
+ * The fill rate does not read this table. The sync chooses the PO from Odoo
+ * on each run, for this month and the previous one, from the clock in Guatemala.
  */
 export async function POST(request: Request) {
   const ctx = await withWriteAuth(request);

@@ -5,7 +5,7 @@ import { createServerSupabaseClient, createServiceRoleClient } from '@/lib/supab
 import { guiasLlegadasAPatio } from './patioRecibido';
 import { noConfirmadoPorDestino } from './semana/store';
 import { fetchAll } from '@/lib/supabase/paginado';
-import { sumarTransitoConfirmado, sumarTransitoPorBodega, type ModeloRow, type VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
+import { mesesEnTransito, sumarTransitoConfirmado, sumarTransitoPorBodega, type ModeloRow, type VentasRow } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
 import type {
   EnlaceFactura,
   EtaConfigPayload,
@@ -111,9 +111,9 @@ interface EtaConfigRowDb {
 }
 interface PlanRowDb { semana: string; payload: unknown; autor: string; created_at: string }
 interface PedidoRowDb { mes: string; payload: unknown; autor: string; created_at: string }
-interface OrdenGlobalRowDb { mes: string; po_name: string; autor: string; created_at: string }
 interface PoLineaRowDb {
-  po_name: string; codigo: string; cajas: number; recibidas: number; precio_unit: number | null;
+  mes: string | null; po_name: string; codigo: string;
+  cajas: number; recibidas: number; precio_unit: number | null;
 }
 interface FacturaPdfRowDb {
   folio_fiscal: string; factura: string; guia: string | null; destino: string | null;
@@ -135,6 +135,37 @@ interface ModeloProveedorDb {
   semanas_seguridad: number | null; lead_time_dias: number | null;
   objetivo_semanas: number | null; alzas_precio_anio: number | null;
   notas: string | null;
+}
+
+/**
+ * One row per code. A month can be two purchase orders (inicial + complemento);
+ * the boxes add. A code on two lines of the same order adds too.
+ */
+function armarOrdenGlobal(
+  lineas: PoLineaRowDb[],
+  mes: string,
+  fecha: string | null,
+): OrdenGlobal | null {
+  if (lineas.length === 0) return null;
+  const nombres = [...new Set(lineas.map((l) => l.po_name))].sort();
+  const porCodigo = new Map<string, { codigo: string; cajas: number; recibidas: number; precioUnit: number | null }>();
+  for (const l of lineas) {
+    const cajas = Number(l.cajas) || 0;
+    const recibidas = Number(l.recibidas) || 0;
+    const precio = l.precio_unit == null ? null : Number(l.precio_unit);
+    const cur = porCodigo.get(l.codigo) ?? { codigo: l.codigo, cajas: 0, recibidas: 0, precioUnit: precio };
+    cur.cajas += cajas;
+    cur.recibidas += recibidas;
+    if (cur.precioUnit == null && precio != null) cur.precioUnit = precio;
+    porCodigo.set(l.codigo, cur);
+  }
+  return {
+    mes: `${mes}-01`,
+    poName: nombres.join(' + '),
+    autor: 'Odoo',
+    fecha: fecha ?? '',
+    lineas: [...porCodigo.values()].sort((a, b) => a.codigo.localeCompare(b.codigo)),
+  };
 }
 
 export async function GET(request: Request) {
@@ -205,7 +236,7 @@ export async function GET(request: Request) {
     ]);
 
     // ── L3 write-path state (append-only history; latest row wins)
-    const [overridesRaw, ncRaw, notasRaw, facturasRaw, planesRaw, pedidosRaw, ordenGlobalRaw, poLineasRaw, facturasPdfRaw, etaConfigRaw, matchRaw] = await Promise.all([
+    const [overridesRaw, ncRaw, notasRaw, facturasRaw, planesRaw, pedidosRaw, poLineasRaw, facturasPdfRaw, etaConfigRaw, matchRaw] = await Promise.all([
       // Append-only leído de más nuevo a más viejo: el desempate por `id`
       // (uuidv7 = orden de creación) también decide cuál gana cuando dos
       // comparten `created_at`, que antes quedaba al azar del planner.
@@ -244,16 +275,9 @@ export async function GET(request: Request) {
           if (error) throw new Error(error.message);
           return (data ?? []) as PedidoRowDb[];
         }),
-      service.from('reyma_orden_global')
-        .select('mes, po_name, autor, created_at')
-        .order('mes', { ascending: false }).order('created_at', { ascending: false }).limit(1)
-        .then(({ data, error }) => {
-          if (error) throw new Error(error.message);
-          return (data ?? []) as OrdenGlobalRowDb[];
-        }),
       fetchAll<PoLineaRowDb>(() =>
         service.from('reyma_po_lineas')
-          .select('po_name, codigo, cajas, recibidas, precio_unit')
+          .select('mes, po_name, codigo, cajas, recibidas, precio_unit')
           .eq('sync_id', run.id), 'id'),
       fetchAll<FacturaPdfRowDb>(() =>
         service.from('reyma_facturas_pdf')
@@ -513,21 +537,16 @@ export async function GET(request: Request) {
       ? { mes: pedidoRow.mes, autor: pedidoRow.autor, fecha: pedidoRow.created_at, payload: pedidoRow.payload }
       : null;
 
-    // C7 baseline: the configured monthly global PO + its synced lines.
-    const ogRow = ordenGlobalRaw[0];
-    const ordenGlobal: OrdenGlobal | null = ogRow
-      ? {
-          mes: ogRow.mes,
-          poName: ogRow.po_name,
-          autor: ogRow.autor,
-          fecha: ogRow.created_at,
-          lineas: poLineasRaw
-            .filter((l) => l.po_name === ogRow.po_name)
-            .map((l) => ({
-              codigo: l.codigo, cajas: l.cajas, recibidas: l.recibidas, precioUnit: l.precio_unit,
-            })),
-        }
-      : null;
+    // Baseline: this month in Guatemala, or the previous one while this month
+    // still has no central order. Lines with no month are an old snapshot
+    // (the August seed) and are not a baseline.
+    const [mesPrevio, mesActual] = mesesEnTransito();
+    const lineasDelMes = (clave: string) => poLineasRaw.filter((l) => (l.mes ?? '').slice(0, 7) === clave);
+    const delActual = lineasDelMes(mesActual);
+    const delPrevio = lineasDelMes(mesPrevio);
+    const lineasMes = delActual.length > 0 ? delActual : delPrevio;
+    const mesBaseline = delActual.length > 0 ? mesActual : mesPrevio;
+    const ordenGlobal = armarOrdenGlobal(lineasMes, mesBaseline, run.finished_at ?? run.started_at);
     // N14 — enlaces vigentes: la última fila por par (folio, bill) manda, y los
     // rechazos NO se publican como enlace (vetan el par, no lo crean). La cola
     // de excepciones la calcula el cliente con el mismo motor puro.

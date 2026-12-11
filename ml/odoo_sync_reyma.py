@@ -73,6 +73,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import sync_retry
+from reyma_orden_global import elegir_baseline, meses_baseline
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 logger = logging.getLogger(__name__)
@@ -655,55 +656,72 @@ def sync_facturas(execute, scope, code_to_opid, issues, dry_run, sync_id):
 
 
 def sync_orden_global(execute, code_to_opid, issues, dry_run, sync_id):
-    """Lines of the configured monthly global PO — the C7 fill-rate/saldos
-    baseline. Which PO is 'la orden global' is DATA, not code: Alexis registers
-    it per month in reyma_orden_global (Aug 2026: PO-P-3003, per his 2026-08-12
-    message, seeded by migration 20260812000001). Latest row per mes wins; the
-    two most recent months are synced (current + closing previous)."""
-    config = sb_request(
-        'GET', 'reyma_orden_global?select=mes,po_name,created_at&order=mes.desc,created_at.desc')
-    if not config:
-        issues.add('info', 'orden_global',
-                   'sin PO global configurada — saldos/fill rate quedan sin baseline')
+    """Lines of the central monthly order — the fill-rate baseline.
+
+    The month is the clock in Guatemala: this month and the one before.
+    Which PO that is comes from Odoo on each run (reyma_orden_global.elegir_baseline).
+    A row someone registered once, including the August 2026 seed PO-P-3003,
+    is not the baseline. reyma_orden_global is no longer read.
+    """
+    previo, _actual = meses_baseline()
+    # The previous month's order may have been created in the month before that.
+    anio, mes = previo
+    if mes == 1:
+        desde = date(anio - 1, 12, 1)
+    else:
+        desde = date(anio, mes - 1, 1)
+    ordenes = odoo_read_all(
+        execute, 'purchase.order',
+        [['partner_id', '=', REYMA_PARTNER_ID],
+         ['state', 'in', ['purchase', 'done']],
+         ['create_date', '>=', desde.isoformat()]],
+        ['id', 'name', 'state', 'create_date', 'partner_ref'])
+    baseline = elegir_baseline(ordenes)
+    if not any(elegidas for _, elegidas in baseline):
+        issues.add('warning', 'orden_global',
+                   'ni este mes ni el anterior tienen una PO-P- confirmada que nombre el mes '
+                   'en la referencia del proveedor — saldos y fill rate quedan sin baseline')
         return 0
-    by_mes = {}
-    for r in config:  # already newest-first per mes
-        by_mes.setdefault(r['mes'], r['po_name'])
-    targets = sorted(by_mes.items(), reverse=True)[:2]
     opid_to_code = {v: k for k, v in code_to_opid.items()}
     rows = []
-    for mes, po_name in targets:
-        pos = odoo_read_all(execute, 'purchase.order',
-                            [['name', '=', po_name]], ['id', 'name', 'state'])
-        if not pos:
-            issues.add('warning', 'orden_global',
-                       f'PO global {po_name} (mes {mes}) no existe en Odoo — sin baseline ese mes')
+    for mes_iso, elegidas in baseline:
+        if not elegidas:
+            issues.add('info', 'orden_global',
+                       f'{mes_iso[:7]}: ninguna PO-P- confirmada nombra este mes '
+                       'en la referencia del proveedor')
             continue
-        lines = odoo_read_all(execute, 'purchase.order.line',
-                              [['order_id', '=', pos[0]['id']]],
-                              ['product_id', 'product_qty', 'qty_received', 'price_unit'])
-        unmapped = []
-        for ln in lines:
-            pid = ln['product_id'][0] if ln['product_id'] else None
-            cod = opid_to_code.get(pid)
-            if cod is None:
-                # never drop: keep the line under a sentinel código + flag it
-                cod = f'odoo:{pid}'[:20]
-                unmapped.append(ln['product_id'][1] if ln['product_id'] else str(pid))
-            rows.append({
-                'sync_id': sync_id,
-                'po_name': po_name,
-                'codigo': cod,
-                'cajas': float(ln['product_qty'] or 0),
-                'recibidas': float(ln['qty_received'] or 0),
-                'precio_unit': float(ln['price_unit'] or 0) or None,
-            })
-        if unmapped:
-            issues.add('warning', 'orden_global',
-                       f'{po_name}: {len(unmapped)} líneas con producto fuera del alcance Reyma '
-                       f'(capturadas con código centinela): {unmapped[:5]}')
-        logger.info('orden_global %s (%s): %d líneas, %d fuera de alcance',
-                    po_name, mes, len(lines), len(unmapped))
+        nombres = []
+        for orden in elegidas:
+            po_name = orden['name']
+            nombres.append(po_name)
+            lines = odoo_read_all(execute, 'purchase.order.line',
+                                  [['order_id', '=', orden['id']]],
+                                  ['product_id', 'product_qty', 'qty_received', 'price_unit'])
+            unmapped = []
+            for ln in lines:
+                pid = ln['product_id'][0] if ln['product_id'] else None
+                cod = opid_to_code.get(pid)
+                if cod is None:
+                    # never drop: keep the line under a sentinel código + flag it
+                    cod = f'odoo:{pid}'[:20]
+                    unmapped.append(ln['product_id'][1] if ln['product_id'] else str(pid))
+                rows.append({
+                    'sync_id': sync_id,
+                    'mes': mes_iso,
+                    'po_name': po_name,
+                    'codigo': cod,
+                    'cajas': float(ln['product_qty'] or 0),
+                    'recibidas': float(ln['qty_received'] or 0),
+                    'precio_unit': float(ln['price_unit'] or 0) or None,
+                })
+            if unmapped:
+                issues.add('warning', 'orden_global',
+                           f'{po_name}: {len(unmapped)} líneas con producto fuera del alcance Reyma '
+                           f'(capturadas con código centinela): {unmapped[:5]}')
+            logger.info('orden_global %s (%s): %d líneas, %d fuera de alcance',
+                        po_name, mes_iso[:7], len(lines), len(unmapped))
+        issues.add('info', 'orden_global',
+                   f'{mes_iso[:7]}: {", ".join(nombres)}')
     if not dry_run and rows:
         sb_insert_batched('reyma_po_lineas', rows)
     return len(rows)

@@ -1,0 +1,16 @@
+---
+description: No part of the app may break because a month or a year has passed
+alwaysApply: true
+---
+
+# Time will pass
+
+TIME WILL PASS. THE APP CANNOT BE BROKEN BY THE NATURAL PASSAGE OF TIME. ABSOLUTELY NO PART OF THE APP CAN BE BROKEN BY THE NATURAL PASSAGE OF TIME.
+
+This is a live production app. A calculation, screen, sync, or stored baseline that is correct in one month must still be the correct rule the next month and the next year, with no one editing code or registering a new row to keep it alive.
+
+- Take a moving window from the clock. Name the timezone. Do not write the current month or year into the source.
+- A one-time seed is not a baseline. If the fill rate, transit, or any other figure needs "this month and the one before," those two months come from the clock, or from records that themselves move when the month changes.
+- A date that stays true forever may stay. Sales before October 2024 coming from SAE history is that kind of boundary. October and November 2026 written as the transit window is not. August 2026 left as the only registered purchase order, so that November and December drop out of the baseline, is not.
+
+Before finishing a change, check whether it still works after the month rolls. If it would not, it is not done.
