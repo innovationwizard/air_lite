@@ -7,6 +7,8 @@ import {
   aplicarCorte,
   moverLinea,
   rearmarDesde,
+  rellenoDe,
+  CODIGO_RELLENO,
   type FurgonCorte,
   type LineaCorte,
 } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/agruparFurgones';
@@ -539,6 +541,7 @@ export async function rearmarEnSemana(
     dias: semana.data.dias,
     maxPorDia: semana.data.max_por_dia,
     codigosSolo: input.codigosSolo,
+    relleno: rellenoDe(input.orden.find((l) => l.codigo === CODIGO_RELLENO)?.cubicaje),
   });
   if (cola.length > 0) {
     const { error } = await db.from('reyma_furgon').delete().in('id', cola.map((f) => f.id));

@@ -6,7 +6,7 @@ import { WORKBOOK_CONSTANTS, computeMrp, type MrpDerived, type VentasRow } from 
 import { computeSaldos } from '../saldos';
 import { conciliar } from '../conciliacion';
 import { DESTINOS, nombreDestino } from '@/lib/reyma/destinos';
-import { fraccionMes, juevesDeLaSemana } from '../semana';
+import { entraEnPropuesta, fraccionMes, juevesDeLaSemana } from '../semana';
 import type { ReymaVivoPayload } from '../types';
 import { descargarFurgonesPdf, type PdfFurgon } from './furgonPdf';
 
@@ -179,11 +179,11 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
     const cap = Number(capacidad);
     const max = Number(maxDia);
     const lineas = [...mrp]
-      .filter((r) => (r.w ?? 0) > 0 && r.m > 0)
+      .filter((r) => entraEnPropuesta(r))
       .sort((a, b) => a.l - b.l)
       .map((r) => ({
         codigo: r.cod, clave: r.clave, desc: r.descProv,
-        cajas: r.w, m3: r.m, cobertura: r.l, semanas: r.semanasObjetivo,
+        cajas: r.w ?? 0, m3: r.m, cobertura: r.l, semanas: r.semanasObjetivo,
       }));
     const r = await fetch('/api/compras-internacionales/reyma/semana', {
       method: 'POST',
@@ -251,8 +251,8 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
     if (!carga?.semana || !vivo) return;
     if (!window.confirm('Se vuelven a armar este furgón y los que siguen. Los anteriores quedan igual.')) return;
     const lineas = [...mrp]
-      .filter((r) => (r.w ?? 0) > 0 && r.m > 0)
-      .map((r) => ({ codigo: r.cod, cajas: r.w, m3: r.m, cobertura: r.l }));
+      .filter((r) => entraEnPropuesta(r))
+      .map((r) => ({ codigo: r.cod, cajas: r.w ?? 0, m3: r.m, cobertura: r.l }));
     const r = await fetch('/api/compras-internacionales/reyma/semana/rearmar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -1,10 +1,11 @@
 /**
  * La semana de despacho de Reyma: el documento que `agruparFurgones` propone
- * y Alexis edita. No inventa capacidad ni cajas. La capacidad y los códigos
- * que viajan solos entran como argumentos.
+ * y Alexis edita. No inventa capacidad. Las cajas del pedido entran como
+ * argumentos; el hueco de cada furgón mixto se llena con `CODIGO_RELLENO`
+ * cuando esa fila trae cubicaje.
  */
 import { WORKBOOK_CONSTANTS, type MrpDerived } from '../reyma/engine';
-import { agruparFurgones, type AgruparLinea } from './agruparFurgones';
+import { agruparFurgones, rellenoDe, CODIGO_RELLENO, type AgruparLinea } from './agruparFurgones';
 import { type PlanFurgon, type PlanOpts } from './planificacion';
 
 export const DESTINO_DIRECTA = 'entrega-directa';
@@ -55,10 +56,16 @@ export interface ProponerOpts extends PlanOpts {
   codigosSolo?: string[];
 }
 
+/** El pedido con cajas, y el relleno aunque esta semana su pedido sea cero. */
+export function entraEnPropuesta(row: { cod: string; w: number | null; m: number }): boolean {
+  return row.m > 0 && ((row.w ?? 0) > 0 || row.cod === CODIGO_RELLENO);
+}
+
 /**
  * Arma la semana en el orden del MRP: menor cobertura primero. Entra cada
  * fila con cajas y cubicaje. Un código de la lista sola viaja en furgones
  * enteros. El resto se parte cuando no cabe, y el sobrante abre el siguiente.
+ * El hueco que queda en un furgón mixto se llena con `CODIGO_RELLENO`.
  */
 export function proponerSemana(
   rows: MrpDerived[],
@@ -72,7 +79,7 @@ export function proponerSemana(
     .filter(({ r }) => (r.w ?? 0) > 0 && r.m > 0)
     .sort((a, b) => a.r.l - b.r.l || a.i - b.i)
     .map(({ r }) => r);
-  const meta = new Map(orden.map((r) => [r.cod, r]));
+  const meta = new Map(rows.map((r) => [r.cod, r]));
   const packed = agruparFurgones(
     orden.map((r) => ({ codigo: r.cod, cajas: r.w ?? 0, cubicaje: r.m })),
     {
@@ -80,6 +87,7 @@ export function proponerSemana(
       dias: opts.dias,
       maxPorDia: opts.maxPorDia,
       codigosSolo: solos,
+      relleno: rellenoDe(rows.find((r) => r.cod === CODIGO_RELLENO)?.m),
     },
   );
   const furgones: PlanFurgon[] = packed.furgones.map((f) => ({

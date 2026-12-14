@@ -92,6 +92,22 @@ describe('proponerSemana', () => {
     expect(codigos).toContain('BORDE');
     expect(codigos).not.toContain('CERO');
   });
+
+  it('llena el furgón mixto con 77201000 aunque su pedido sea cero, y no toca el dedicado', () => {
+    const { furgones, avisos } = proponerSemana([
+      fila({ cod: 'A', w: 10, m: 1, l: 1 }),
+      fila({ cod: '77201046', w: 2000, m: CUB, l: 0.5 }),
+      fila({ cod: '77201000', w: 0, m: 0.2, l: 3 }),
+    ], OPTS);
+    const mixto = furgones.find((f) => f.lineas.some((l) => l.cod === 'A'));
+    expect(mixto?.dedicado).toBe(false);
+    expect(mixto?.totalM3).toBeCloseTo(CAP);
+    expect(mixto?.lineas.find((l) => l.cod === '77201000')?.cajas).toBe(450);
+    for (const f of furgones.filter((x) => x.dedicado)) {
+      expect(f.lineas.map((l) => l.cod)).toEqual(['77201046']);
+    }
+    expect(avisos.some((t) => t.includes('77201000'))).toBe(true);
+  });
 });
 
 describe('edición y enlace', () => {

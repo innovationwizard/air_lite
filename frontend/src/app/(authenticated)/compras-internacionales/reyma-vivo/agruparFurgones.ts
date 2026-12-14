@@ -6,7 +6,19 @@
  * furgones de floor(capacidad / cubicaje); lo que no completa otro furgón
  * de ese código no se sube. Un producto suelto que no cabe se parte, y el
  * resto es la primera línea del furgón siguiente.
+ *
+ * Después del armado, el hueco de cada furgón mixto se llena con
+ * `CODIGO_RELLENO` cuando el llamador pasa su cubicaje. Entran las cajas
+ * que caben, encima del pedido. Un furgón dedicado no se mezcla.
  */
+
+/** Vaso térmico 8. Llena el hueco de los furgones mixtos. */
+export const CODIGO_RELLENO = '77201000';
+
+export function rellenoDe(cubicaje: number | null | undefined): { codigo: string; cubicaje: number } | null {
+  if (typeof cubicaje !== 'number' || !Number.isFinite(cubicaje) || !(cubicaje > 0)) return null;
+  return { codigo: CODIGO_RELLENO, cubicaje };
+}
 export interface AgruparLineaIn {
   codigo: string;
   cajas: number;
@@ -35,6 +47,8 @@ export interface AgruparSettings {
   codigosSolo?: string[];
   /** Cuántos furgones ya quedaron antes. El primero de este resultado sigue esa cuenta. */
   yaArmados?: number;
+  /** Cajas extra para llenar el hueco de cada furgón mixto. Un dedicado no lo recibe. */
+  relleno?: { codigo: string; cubicaje: number } | null;
 }
 
 export interface AgruparResult {
@@ -126,6 +140,11 @@ export function agruparFurgones(lineas: AgruparLineaIn[], settings: AgruparSetti
     }
   }
 
+  const extra = rellenarHuecos(abiertos, cap, settings.relleno);
+  if (extra > 0 && settings.relleno) {
+    avisos.push(`${settings.relleno.codigo}: ${extra} cajas de relleno para llenar el hueco`);
+  }
+
   const ya = settings.yaArmados ?? 0;
   const dias = (settings.dias ?? []).filter((d) => d.trim() !== '');
   const max = settings.maxPorDia;
@@ -150,6 +169,29 @@ export function agruparFurgones(lineas: AgruparLineaIn[], settings: AgruparSetti
   }
   const totalM3 = furgones.reduce((s, f) => s + f.totalM3, 0);
   return { furgones, avisos, sugerido: sugeridoDe(totalM3, cap), sinSubir };
+}
+
+function rellenarHuecos(
+  abiertos: Abierto[],
+  cap: number,
+  relleno: { codigo: string; cubicaje: number } | null | undefined,
+): number {
+  if (!relleno || !(relleno.cubicaje > 0)) return 0;
+  let extra = 0;
+  for (const f of abiertos) {
+    if (f.dedicado || f.lineas.length === 0) continue;
+    const espacio = cap - f.totalM3;
+    const caben = Math.floor((espacio + 1e-9) / relleno.cubicaje);
+    if (caben < 1) continue;
+    if (f.totalM3 + caben * relleno.cubicaje > cap + 1e-6) continue;
+    const ya = f.lineas.find((l) => l.codigo === relleno.codigo);
+    if (ya) ya.cajas += caben;
+    else f.lineas.push({ codigo: relleno.codigo, cajas: caben, cubicaje: relleno.cubicaje });
+    f.totalCajas += caben;
+    f.totalM3 += caben * relleno.cubicaje;
+    extra += caben;
+  }
+  return extra;
 }
 
 function normalizar(lineas: AgruparLineaIn[]): AgruparLineaIn[] {

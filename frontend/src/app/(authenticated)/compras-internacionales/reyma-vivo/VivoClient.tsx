@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Activity, AlertTriangle, Info, Save, Truck, X } from 'lucide-react';
 import { syncAgeLabel, syncIsStale } from '@/lib/syncFreshness';
 import {
@@ -21,6 +21,8 @@ import {
 } from './planificacion';
 import {
   agruparFurgones,
+  rellenoDe,
+  CODIGO_RELLENO,
   sugeridoDe,
   vistaAgrupada,
   vistaEnOrden,
@@ -631,6 +633,7 @@ export function VivoClient({ modelo = 'reyma', soloLectura = false }: { modelo?:
           mrpSorted={numeros.mrpSorted}
           flash={flash}
           onSaved={load}
+          conRelleno={modelo === 'reyma'}
           soloLectura={soloLectura}
           cantidadDraft={cantidadDraft}
           onCantidad={(codigo, valor) => setCantidadDraft((prev) => ({ ...prev, [codigo]: valor }))}
@@ -921,6 +924,7 @@ function TabMrp({
   mrpSorted,
   flash,
   onSaved,
+  conRelleno,
   soloLectura,
   cantidadDraft,
   onCantidad,
@@ -932,6 +936,7 @@ function TabMrp({
   mrpSorted: MrpDerived[];
   flash: (m: string) => void;
   onSaved: () => void;
+  conRelleno: boolean;
   soloLectura: boolean;
   cantidadDraft: Record<string, string>;
   onCantidad: (codigo: string, valor: string) => void;
@@ -980,6 +985,7 @@ function TabMrp({
             dias: diasMarcados(payload.modelo?.diasDespacho),
             maxPorDia: maxDeclarado(payload.modelo?.maxFurgonesDia) ?? undefined,
             codigosSolo: solos,
+            relleno: conRelleno ? rellenoDe(mrpSorted.find((r) => r.cod === CODIGO_RELLENO)?.m) : null,
           },
         ).furgones;
     const totalM3 = furgones.reduce((s, f) => s + f.lineas.reduce((a, l) => a + l.cajas * l.cubicaje, 0), 0);
@@ -995,7 +1001,7 @@ function TabMrp({
         guardada: Boolean(guardada),
       },
     };
-  }, [mrpSorted, payload, semanaVista]);
+  }, [mrpSorted, payload, semanaVista, conRelleno]);
   const puesto = useMemo(() => new Map(mrpSorted.map((d, i) => [d.cod, i + 1])), [mrpSorted]);
   const regional = useMemo(
     () =>
@@ -2478,7 +2484,31 @@ function TabNc({
 
 const MES_LABELS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
+/** Código stays at the left edge; Clave starts where Código ends (`--codigo-w`). */
+const PEGADO_CODIGO_TH = 'sticky left-0 z-20 bg-slate-50 text-slate-600';
+const PEGADO_CLAVE_TH =
+  'sticky left-[var(--codigo-w)] z-20 bg-slate-50 text-slate-600 shadow-[inset_-1px_0_0_0_#cbd5e1]';
+const PEGADO_CODIGO_TD = 'sticky left-0 z-10 bg-white group-hover:bg-slate-50';
+const PEGADO_CLAVE_TD =
+  'sticky left-[var(--codigo-w)] z-10 bg-white group-hover:bg-slate-50 shadow-[inset_-1px_0_0_0_#cbd5e1]';
+
 function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed: Computed }) {
+  const codigoRef = useRef<HTMLTableCellElement>(null);
+  const [codigoAncho, setCodigoAncho] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = codigoRef.current;
+    if (!el) return;
+    const medir = () => {
+      const w = Math.round(el.getBoundingClientRect().width * 100) / 100;
+      setCodigoAncho((prev) => (prev === w ? prev : w));
+    };
+    medir();
+    const ro = new ResizeObserver(medir);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   return (
     <div className="bg-white rounded-lg border border-slate-200 p-4">
       <div className="mb-2 text-[11px] text-slate-500">
@@ -2486,11 +2516,14 @@ function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed:
         proviene del SAE. El mes en curso es parcial.
       </div>
       <div className="overflow-x-auto">
-        <table className="text-xs border-collapse min-w-full">
+        <table
+          className="text-xs min-w-full border-separate border-spacing-0 [&_tbody_td]:border-b [&_tbody_td]:border-slate-100 [&_thead_tr:last-child_th]:border-b [&_thead_tr:last-child_th]:border-slate-200"
+          style={{ '--codigo-w': `${codigoAncho}px` } as CSSProperties}
+        >
           <thead className="bg-slate-50">
             <tr>
-              <ThCol id="codigo">Código</ThCol>
-              <ThCol id="clave">Clave</ThCol>
+              <ThCol id="codigo" className={PEGADO_CODIGO_TH}>Código</ThCol>
+              <ThCol id="clave" className={PEGADO_CLAVE_TH}>Clave</ThCol>
               {[2024, 2025, 2026].map((y) => (
                 <ThCol
                   key={y}
@@ -2507,7 +2540,8 @@ function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed:
               <ThCol id="ventas.pronSig" align="right">Pron. mes sig.</ThCol>
             </tr>
             <tr>
-              <th className="px-2 py-1.5" colSpan={2} />
+              <th ref={codigoRef} className={`${PEGADO_CODIGO_TH} px-2 py-1.5`} />
+              <th className={`${PEGADO_CLAVE_TH} px-2 py-1.5`} />
               {MES_LABELS.map((m) => (
                 <ThCol key={`a${m}`} id="ventas.mes" align="right">{m}</ThCol>
               ))}
@@ -2524,9 +2558,9 @@ function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed:
             {payload.ventas.map((v) => {
               const d = ventasDerived(v);
               return (
-                <tr key={v.cod} className="border-t border-slate-100 hover:bg-slate-50">
-                  <td className={`${TD} font-mono`}>{v.cod}</td>
-                  <td className={TD} title={v.desc}>{v.clave}</td>
+                <tr key={v.cod} className="group hover:bg-slate-50">
+                  <td className={`${TD} font-mono ${PEGADO_CODIGO_TD}`}>{v.cod}</td>
+                  <td className={`${TD} ${PEGADO_CLAVE_TD}`} title={v.desc}>{v.clave}</td>
                   {v.v2024.map((x, i) => (
                     <td key={`a${i}`} className={TDR}>{x ? qty(x) : ''}</td>
                   ))}

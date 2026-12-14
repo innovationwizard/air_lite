@@ -50,6 +50,49 @@ describe('agruparFurgones', () => {
     expect(avisos.some((a) => a.includes('SOLO'))).toBe(true);
   });
 
+  it('llena el hueco de cada furgón mixto y no mezcla el dedicado', () => {
+    const { furgones, sinSubir, avisos } = agruparFurgones([
+      { codigo: 'A', cajas: 10, cubicaje: 1 },
+      { codigo: 'SOLO', cajas: 250, cubicaje: 0.5 },
+      { codigo: 'B', cajas: 10, cubicaje: 1 },
+    ], {
+      capacidadM3: CAP,
+      codigosSolo: ['SOLO'],
+      relleno: { codigo: '77201000', cubicaje: 0.2 },
+    });
+    const a = furgones.find((f) => f.lineas.some((l) => l.codigo === 'A'));
+    const b = furgones.find((f) => f.lineas.some((l) => l.codigo === 'B'));
+    const solo = furgones.find((f) => f.dedicado);
+    expect(a?.lineas).toEqual([
+      { codigo: 'A', cajas: 10, cubicaje: 1 },
+      { codigo: '77201000', cajas: 450, cubicaje: 0.2 },
+    ]);
+    expect(a?.totalM3).toBeCloseTo(100);
+    expect(b?.totalM3).toBeCloseTo(100);
+    expect(solo?.lineas).toEqual([{ codigo: 'SOLO', cajas: 200, cubicaje: 0.5 }]);
+    expect(sinSubir).toEqual([{ codigo: 'SOLO', cajas: 50, cubicaje: 0.5 }]);
+    expect(avisos.some((t) => t.includes('77201000') && t.includes('900'))).toBe(true);
+  });
+
+  it('suma el relleno a las cajas que el pedido ya traía de ese código', () => {
+    const { furgones } = agruparFurgones(
+      [{ codigo: '77201000', cajas: 100, cubicaje: 0.2 }],
+      { capacidadM3: CAP, relleno: { codigo: '77201000', cubicaje: 0.2 } },
+    );
+    expect(furgones).toHaveLength(1);
+    expect(furgones[0].lineas).toEqual([{ codigo: '77201000', cajas: 500, cubicaje: 0.2 }]);
+    expect(furgones[0].totalM3).toBeCloseTo(100);
+  });
+
+  it('deja el hueco cuando no cabe una caja del relleno', () => {
+    const { furgones, avisos } = agruparFurgones(
+      [{ codigo: 'A', cajas: 99, cubicaje: 1 }],
+      { capacidadM3: CAP, relleno: { codigo: '77201000', cubicaje: 2 } },
+    );
+    expect(furgones[0].lineas).toEqual([{ codigo: 'A', cajas: 99, cubicaje: 1 }]);
+    expect(avisos.some((t) => t.includes('relleno'))).toBe(false);
+  });
+
   it('425 m³ en un furgón de 100 se leen 4.25 y el quinto es el parcial', () => {
     const { furgones, sugerido } = agruparFurgones(
       [{ codigo: 'X', cajas: 4250, cubicaje: 0.1 }],
@@ -129,6 +172,24 @@ describe('editar la agrupación', () => {
     expect(congelados[0].lineas[0].cajas).toBe(50);
     expect(r.furgones[0].no).toBe(2);
     expect(r.furgones[0].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['A', 50], ['B', 10]]);
+  });
+
+  it('rearmar rellena los furgones nuevos y deja el congelado como estaba', () => {
+    const congelados: FurgonCorte[] = [{
+      numero: 1, dia: 'Lunes', dedicado: false,
+      lineas: [{ codigo: 'A', cajas: 50, cajasPropuestas: 50, cubicaje: 1 }],
+    }];
+    const r = rearmarDesde(
+      [{ codigo: 'B', cajas: 10, cubicaje: 1 }],
+      congelados,
+      { capacidadM3: CAP, relleno: { codigo: '77201000', cubicaje: 0.5 } },
+    );
+    expect(congelados[0].lineas[0].cajas).toBe(50);
+    expect(r.furgones[0].lineas.map((l) => [l.codigo, l.cajas])).toEqual([
+      ['B', 10],
+      ['77201000', 180],
+    ]);
+    expect(r.furgones[0].totalM3).toBeCloseTo(100);
   });
 });
 
