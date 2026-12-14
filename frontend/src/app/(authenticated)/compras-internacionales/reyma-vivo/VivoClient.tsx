@@ -2487,27 +2487,27 @@ const MES_LABELS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep
 /** Código stays at the left edge; Clave starts where Código ends (`--codigo-w`). */
 const PEGADO_CODIGO_TH = 'sticky left-0 z-20 bg-slate-50 text-slate-600';
 const PEGADO_CLAVE_TH =
-  'sticky left-[var(--codigo-w)] z-20 bg-slate-50 text-slate-600 shadow-[inset_-1px_0_0_0_#cbd5e1]';
+  'sticky left-[var(--codigo-w)] z-20 bg-slate-50 text-slate-600 border-r border-slate-300';
 const PEGADO_CODIGO_TD = 'sticky left-0 z-10 bg-white group-hover:bg-slate-50';
 const PEGADO_CLAVE_TD =
-  'sticky left-[var(--codigo-w)] z-10 bg-white group-hover:bg-slate-50 shadow-[inset_-1px_0_0_0_#cbd5e1]';
+  'sticky left-[var(--codigo-w)] z-10 bg-white group-hover:bg-slate-50 border-r border-slate-300';
 
 function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed: Computed }) {
-  const codigoRef = useRef<HTMLTableCellElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
   const [codigoAncho, setCodigoAncho] = useState(0);
 
   useLayoutEffect(() => {
-    const el = codigoRef.current;
-    if (!el) return;
+    const celda = tableRef.current?.rows[0]?.cells[0];
+    if (!celda) return;
     const medir = () => {
-      const w = Math.round(el.getBoundingClientRect().width * 100) / 100;
+      const w = Math.round(celda.getBoundingClientRect().width * 100) / 100;
       setCodigoAncho((prev) => (prev === w ? prev : w));
     };
     medir();
     const ro = new ResizeObserver(medir);
-    ro.observe(el);
+    ro.observe(celda);
     return () => ro.disconnect();
-  }, []);
+  }, [payload.ventas.length]);
 
   return (
     <div className="bg-white rounded-lg border border-slate-200 p-4">
@@ -2517,7 +2517,8 @@ function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed:
       </div>
       <div className="overflow-x-auto">
         <table
-          className="text-xs min-w-full border-separate border-spacing-0 [&_tbody_td]:border-b [&_tbody_td]:border-slate-100 [&_thead_tr:last-child_th]:border-b [&_thead_tr:last-child_th]:border-slate-200"
+          ref={tableRef}
+          className="text-xs min-w-full border-separate border-spacing-0 [&_tbody_td]:border-b [&_tbody_td]:border-b-slate-100 [&_thead_tr:last-child_th]:border-b [&_thead_tr:last-child_th]:border-b-slate-200"
           style={{ '--codigo-w': `${codigoAncho}px` } as CSSProperties}
         >
           <thead className="bg-slate-50">
@@ -2530,7 +2531,11 @@ function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed:
                   id="ventas.anio"
                   align="center"
                   colSpan={y === 2026 ? (payload.ventas[0]?.v2026.length ?? 0) : 12}
-                  className="text-emerald-700 border-l border-slate-200"
+                  className={
+                    y === 2024
+                      ? 'text-emerald-700'
+                      : 'text-emerald-700 border-l border-slate-200'
+                  }
                 >
                   {y}
                 </ThCol>
@@ -2540,7 +2545,7 @@ function TabVentas({ payload, computed }: { payload: ReymaVivoPayload; computed:
               <ThCol id="ventas.pronSig" align="right">Pron. mes sig.</ThCol>
             </tr>
             <tr>
-              <th ref={codigoRef} className={`${PEGADO_CODIGO_TH} px-2 py-1.5`} />
+              <th className={`${PEGADO_CODIGO_TH} px-2 py-1.5`} />
               <th className={`${PEGADO_CLAVE_TH} px-2 py-1.5`} />
               {MES_LABELS.map((m) => (
                 <ThCol key={`a${m}`} id="ventas.mes" align="right">{m}</ThCol>
