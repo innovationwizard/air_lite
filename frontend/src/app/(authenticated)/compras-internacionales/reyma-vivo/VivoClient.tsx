@@ -293,10 +293,8 @@ function NotaSinCubicaje({ codigos }: { codigos: string[] }) {
 }
 
 function TiraPo({
-  payload,
   orden,
 }: {
-  payload: ReymaVivoPayload;
   orden: ReturnType<typeof useOrdenSaldos>;
 }) {
   if (!orden) {
@@ -1145,7 +1143,7 @@ function TabMrp({
       )}
       {bodega === 'SJ' && (
       <>
-      <TiraPo payload={payload} orden={orden} />
+      <TiraPo orden={orden} />
       <PlanPanel payload={payload} mrpSorted={mrpSorted} flash={flash} onSaved={onSaved} soloLectura={soloLectura} />
       <div className="bg-white rounded-lg border border-slate-200 p-4">
       <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
