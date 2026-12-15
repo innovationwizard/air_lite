@@ -7,6 +7,8 @@ import { computeSaldos } from '../saldos';
 import { conciliar } from '../conciliacion';
 import { DESTINOS, nombreDestino } from '@/lib/reyma/destinos';
 import { entraEnPropuesta, fraccionMes, juevesDeLaSemana } from '../semana';
+import { CODIGO_RELLENO } from '../agruparFurgones';
+import { imprimirFurgones } from '../furgonTabla';
 import type { ReymaVivoPayload } from '../types';
 import { descargarFurgonesPdf, type PdfFurgon } from './furgonPdf';
 
@@ -141,6 +143,21 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
 
   const desc = useMemo(() => new Map((vivo?.rows ?? []).map((r) => [r.cod, r.desc || r.prodReyma])), [vivo]);
   const clave = useMemo(() => new Map((vivo?.rows ?? []).map((r) => [r.cod, r.clave])), [vivo]);
+  const piezasSemana = useMemo(() => {
+    const lista = [...(carga?.furgones ?? [])].sort((a, b) => a.numero - b.numero);
+    const pedido = vivo ? (mrp.find((r) => r.cod === CODIGO_RELLENO)?.w ?? 0) : Number.POSITIVE_INFINITY;
+    const impresos = imprimirFurgones(
+      lista.map((f) => ({
+        no: f.numero,
+        dia: f.dia,
+        dedicado: f.dedicado,
+        lineas: f.lineas.map((l) => ({ codigo: l.codigo, cajas: Number(l.cajas), cubicaje: Number(l.cubicaje) })),
+      })),
+      CODIGO_RELLENO,
+      pedido,
+    );
+    return new Map(impresos.map((f) => [f.no, f]));
+  }, [carga, mrp, vivo]);
 
   const saldos = useMemo(() => {
     if (!vivo?.ordenGlobal) return null;
@@ -431,11 +448,12 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
           const m3 = f.lineas.reduce((s, l) => s + Number(l.cajas) * Number(l.cubicaje), 0);
           const capN = Number(capacidad);
           const porFactura = f.folio_fiscal ? facturadoPorFolio.get(f.folio_fiscal) : undefined;
+          const impreso = piezasSemana.get(f.numero);
           return (
             <article key={f.id} className="rounded-lg border border-slate-200 bg-white p-4">
               <header className="mb-2 flex flex-wrap items-center gap-2 text-sm">
                 <span className="font-semibold">Furgón {f.numero}</span>
-                <span className="text-slate-500">{f.dia ?? 'sin día'} · {f.estado}{f.dedicado ? ' · solo' : ''}</span>
+                <span className="text-slate-500">{f.dia ?? 'sin día'} · {f.estado}{f.dedicado ? (impreso?.soloDe != null ? ` · furgón ${f.numero} de ${impreso.soloDe}` : ' · solo') : ''}</span>
                 <span className={Number.isFinite(capN) && m3 > capN + 1e-9 ? 'font-medium text-amber-700' : 'text-slate-600'}>
                   {m3.toLocaleString('es-GT', { maximumFractionDigits: 2 })} m³
                 </span>
@@ -479,6 +497,9 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
                   {f.lineas.map((l) => {
                     const enFactura = porFactura?.get(l.codigo);
                     const falta = enFactura != null && enFactura < Number(l.cajas) ? Number(l.cajas) - enFactura : 0;
+                    const piezas = impreso?.piezas.filter((p) => p.codigo === l.codigo) ?? [];
+                    const m3Linea = piezas.reduce((s, p) => s + p.m3, 0);
+                    const relleno = piezas.find((p) => p.relleno);
                     return (
                       <tr key={l.id} className="border-t border-slate-100">
                         <td className="py-1 pr-2 font-mono">{clave.get(l.codigo) || l.codigo}</td>
@@ -496,8 +517,12 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
                           />
                         </td>
                         <td className="py-1 text-right text-slate-500">
-                          {(Number(l.cajas) * Number(l.cubicaje)).toLocaleString('es-GT', { maximumFractionDigits: 2 })} m³
-                          {furgones.some((o) => o.numero !== f.numero && o.lineas.some((x) => x.codigo === l.codigo)) ? ' · parcial' : ''}
+                          {(piezas.length ? m3Linea : Number(l.cajas) * Number(l.cubicaje)).toLocaleString('es-GT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m³
+                          {relleno
+                            ? (Math.abs(relleno.cajas - Number(l.cajas)) < 1e-9
+                              ? ' · relleno'
+                              : ` · relleno ${relleno.cajas.toLocaleString('es-GT')}`)
+                            : ''}
                         </td>
                         <td className="py-1 pl-2 text-slate-500">
                           {l.cajas !== l.cajas_propuestas ? `propuesto ${l.cajas_propuestas}` : ''}

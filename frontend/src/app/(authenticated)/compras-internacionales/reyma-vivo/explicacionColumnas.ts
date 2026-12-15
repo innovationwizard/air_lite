@@ -272,12 +272,11 @@ export const EXPLICACIONES = {
   ]),
   'mrp.furgon': calculo(
     'Furgón',
-    'Se recorre esta tabla de arriba hacia abajo. Cada producto con cajas entra hasta llenar la capacidad. Lo que no cabe abre el furgón siguiente.',
+    'Los números de los furgones que llevan este producto. Las cajas y los metros de cada furgón están en la tabla de abajo, no en esta celda.',
     [
-      { nombre: 'Orden', cuenta: 'El de esta tabla: menor cobertura primero. Una fila sin cajas no ocupa espacio.' },
-      { nombre: 'Capacidad', cuenta: 'La de la semana guardada de este jueves, o la del modelo si la semana todavía no está armada.' },
-      { nombre: 'Parcial', cuenta: 'El mismo código sigue en el furgón siguiente. La celda lista las cajas de cada uno.' },
-      { nombre: 'Solo', cuenta: 'Cada código de la lista de furgón completo viaja en furgones de parte entera de capacidad ÷ cubicaje, sin mezclarse. Lo que no completa otro furgón queda fuera.' },
+      { nombre: 'Números', cuenta: 'Un rango cuando son seguidos (5–11) y una lista cuando hay un hueco (1–3, 13).' },
+      { nombre: 'Ver en los furgones', cuenta: 'Baja a la tabla del primer furgón de esta fila. Esa tabla tiene las cajas y los metros de cada pieza, y el pie suma esas filas.' },
+      { nombre: 'Saltar a cada furgón', cuenta: 'Junta en esta tabla los productos que empiezan en el mismo furgón. La banda dice el número y no trae metros.' },
     ],
   ),
 

@@ -23,12 +23,22 @@ import {
   agruparFurgones,
   rellenoDe,
   CODIGO_RELLENO,
-  sugeridoDe,
   vistaAgrupada,
   vistaEnOrden,
   type FurgonVista,
   type TrozoFurgon,
+  type VistaFurgon,
 } from './agruparFurgones';
+import {
+  filasSaltando,
+  fraseDeCapacidad,
+  furgonesParciales,
+  imprimirFurgones,
+  numerosDelCodigo,
+  textoDeFurgones,
+  type FilaSalto,
+  type FurgonImpreso,
+} from './furgonTabla';
 import { juevesDeLaSemana } from './semana';
 import { CeldaInfoTransito, filasTransitoConfirmado, filasTransitoNoConfirmado } from './TransitoInfo';
 import type { EnlaceFactura, ReymaVivoPayload, VivoRow } from './types';
@@ -950,6 +960,7 @@ function TabMrp({
   const vivoPorCod = useMemo(() => new Map(payload.rows.map((r) => [r.cod, r])), [payload.rows]);
   const textoDe = (cod: string) => textoCantidad(cod, cantidadDraft, vivoPorCod.get(cod));
   const promTintado = (cod: string) => textoDe(cod).trim() !== '';
+  const [saltar, setSaltar] = useState(false);
   const [porFurgon, setPorFurgon] = useState(false);
   const [semanaVista, setSemanaVista] = useState<SemanaCorta | null>(null);
   useEffect(() => {
@@ -988,20 +999,35 @@ function TabMrp({
             relleno: conRelleno ? rellenoDe(mrpSorted.find((r) => r.cod === CODIGO_RELLENO)?.m) : null,
           },
         ).furgones;
-    const totalM3 = furgones.reduce((s, f) => s + f.lineas.reduce((a, l) => a + l.cajas * l.cubicaje, 0), 0);
-    const ultimo = furgones[furgones.length - 1];
-    const ultimoM3 = ultimo ? ultimo.lineas.reduce((s, l) => s + l.cajas * l.cubicaje, 0) : 0;
+    const ordenados = [...furgones].sort((a, b) => a.no - b.no);
+    const totalM3 = ordenados.reduce((s, f) => s + f.lineas.reduce((a, l) => a + l.cajas * l.cubicaje, 0), 0);
+    const pedidoRelleno = conRelleno
+      ? (mrpSorted.find((r) => r.cod === CODIGO_RELLENO)?.w ?? 0)
+      : Number.POSITIVE_INFINITY;
+    const impresos = imprimirFurgones(ordenados, CODIGO_RELLENO, pedidoRelleno);
+    const parciales = furgonesParciales(impresos, cap);
     return {
-      plana: vistaEnOrden(mrpSorted, furgones),
-      grupo: vistaAgrupada(mrpSorted, furgones),
-      resumen: {
-        sugerido: sugeridoDe(totalM3, cap),
-        cantidad: furgones.length,
-        parcial: ultimo && ultimoM3 < cap - 1e-6 ? ultimo.no : null,
-        guardada: Boolean(guardada),
-      },
+      furgones: ordenados,
+      impresos,
+      cap,
+      frase: fraseDeCapacidad(totalM3, cap, parciales),
+      guardada: Boolean(guardada),
+      plana: vistaEnOrden(mrpSorted, ordenados),
+      grupo: vistaAgrupada(mrpSorted, ordenados),
     };
   }, [mrpSorted, payload, semanaVista, conRelleno]);
+  const filasProducto = useMemo((): FilaSalto<MrpDerived>[] => {
+    if (!agrupacion) return mrpSorted.map((row) => ({ tipo: 'fila', row, numeros: [] }));
+    if (!saltar) {
+      return mrpSorted.map((row) => ({
+        tipo: 'fila',
+        row,
+        numeros: numerosDelCodigo(agrupacion.furgones, row.cod),
+      }));
+    }
+    return filasSaltando(mrpSorted, agrupacion.furgones);
+  }, [agrupacion, mrpSorted, saltar]);
+  const claveDe = useMemo(() => new Map(mrpSorted.map((r) => [r.cod, r.clave])), [mrpSorted]);
   const puesto = useMemo(() => new Map(mrpSorted.map((d, i) => [d.cod, i + 1])), [mrpSorted]);
   const regional = useMemo(
     () =>
@@ -1120,16 +1146,25 @@ function TabMrp({
       {bodega === 'SJ' && (
       <>
       <TiraPo payload={payload} orden={orden} />
-      <PlanPanel payload={payload} mrpSorted={mrpSorted} flash={flash} onSaved={onSaved} soloLectura={soloLectura} resumen={agrupacion?.resumen ?? null} />
+      <PlanPanel payload={payload} mrpSorted={mrpSorted} flash={flash} onSaved={onSaved} soloLectura={soloLectura} />
       <div className="bg-white rounded-lg border border-slate-200 p-4">
       <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
         <span>
           Ordenado por nivel de inventario (menor cobertura = mayor prioridad). Inv. Disp. Bodega = San José + Patios −
           PxS (regla confirmada por Alexis).
         </span>
-        <label className="inline-flex items-center gap-1 text-slate-700">
-          <input type="checkbox" checked={porFurgon} onChange={(e) => setPorFurgon(e.target.checked)} />
-          Agrupar por furgón
+        <label className={`inline-flex items-center gap-1 ${agrupacion ? 'text-slate-700' : 'text-slate-400'}`}>
+          {conRelleno ? (
+            <>
+              <input type="checkbox" checked={saltar} disabled={!agrupacion} onChange={(e) => setSaltar(e.target.checked)} />
+              Saltar a cada furgón
+            </>
+          ) : (
+            <>
+              <input type="checkbox" checked={porFurgon} disabled={!agrupacion} onChange={(e) => setPorFurgon(e.target.checked)} />
+              Agrupar por furgón
+            </>
+          )}
         </label>
       </div>
       <div className="overflow-x-auto">
@@ -1159,8 +1194,29 @@ function TabMrp({
             </tr>
           </thead>
           <tbody>
-            {(agrupacion ? (porFurgon ? agrupacion.grupo : agrupacion.plana) : mrpSorted.map((d) => ({ tipo: 'fila' as const, row: d, trozos: [] as TrozoFurgon[] }))).map((item, i) => {
+            {(conRelleno
+              ? filasProducto
+              : (agrupacion
+                ? (porFurgon ? agrupacion.grupo : agrupacion.plana)
+                : mrpSorted.map((d) => ({ tipo: 'fila' as const, row: d, trozos: [] as TrozoFurgon[] })))
+            ).map((item: FilaSalto<MrpDerived> | VistaFurgon<MrpDerived>, i) => {
+              if (item.tipo === 'titulo') {
+                return (
+                  <tr key={`t-${i}`} className="border-t border-amber-200 bg-amber-50">
+                    <td className="px-2 py-1.5 font-semibold text-amber-900" colSpan={20}>{item.texto}</td>
+                  </tr>
+                );
+              }
               if (item.tipo === 'banda') {
+                if (!('totalM3' in item)) {
+                  return (
+                    <tr key={`b-${item.no}`}>
+                      <td className="border-t border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-500" colSpan={20}>
+                        Empiezan en el furgón {item.no}
+                      </td>
+                    </tr>
+                  );
+                }
                 return (
                   <tr key={`b-${item.no}-${i}`} className="border-t border-slate-300 bg-slate-100">
                     <td className="px-2 py-1.5 font-semibold text-slate-800" colSpan={20}>
@@ -1170,24 +1226,34 @@ function TabMrp({
                   </tr>
                 );
               }
-              if (item.tipo === 'titulo') {
-                return (
-                  <tr key={`t-${i}`} className="border-t border-amber-200 bg-amber-50">
-                    <td className="px-2 py-1.5 font-semibold text-amber-900" colSpan={20}>{item.texto}</td>
-                  </tr>
-                );
-              }
               const d = item.row;
+              const numeros = 'numeros' in item ? item.numeros : [];
+              const trozos = 'trozos' in item ? item.trozos : [];
               return (
               <tr
-                key={`${d.cod}-${item.trozos[0]?.no ?? 's'}-${i}`}
+                key={`${d.cod}-${i}`}
                 className={`border-t border-slate-100 ${d.l < 2 ? 'bg-red-50' : 'hover:bg-slate-50'}`}
               >
                 <td className={TDR}>{puesto.get(d.cod) ?? ''}</td>
                 <td className={TD}>
-                  {item.trozos.length === 0
-                    ? ''
-                    : item.trozos.map((t) => `F${t.no} · ${qty(t.cajas)}${t.parcial ? ' · parcial' : ''}${t.dedicado ? ' · solo' : ''}`).join(' / ')}
+                  {conRelleno ? (
+                    numeros.length === 0 ? '' : (
+                      <span className="inline-flex items-center gap-2">
+                        <span>{textoDeFurgones(numeros)}</span>
+                        <button
+                          type="button"
+                          className="font-medium text-emerald-700 hover:underline"
+                          onClick={() => document.getElementById(`furgon-${numeros[0]}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                        >
+                          Ver en los furgones
+                        </button>
+                      </span>
+                    )
+                  ) : (
+                    trozos.length === 0
+                      ? ''
+                      : trozos.map((t) => `F${t.no} · ${qty(t.cajas)}${t.parcial ? ' · parcial' : ''}${t.dedicado ? ' · solo' : ''}`).join(' / ')
+                  )}
                 </td>
                 <td className={`${TD} font-mono`}>{d.cod}</td>
                 <td className={TD}>{d.clave}</td>
@@ -1221,6 +1287,15 @@ function TabMrp({
         </table>
       </div>
       </div>
+      {conRelleno && agrupacion && agrupacion.impresos.length > 0 && (
+        <TablaFurgones
+          impresos={agrupacion.impresos}
+          cap={agrupacion.cap}
+          frase={agrupacion.frase}
+          guardada={agrupacion.guardada}
+          claveDe={claveDe}
+        />
+      )}
       </>
       )}
     </>
@@ -1736,20 +1811,100 @@ function proximoLunes(): string {
   return `${lunes.getFullYear()}-${String(lunes.getMonth() + 1).padStart(2, '0')}-${String(lunes.getDate()).padStart(2, '0')}`;
 }
 
+function textoCapacidad(cap: number): string {
+  return Number.isInteger(cap) ? fmt(cap) : m3(cap);
+}
+
+function BarraCarga({ real, impreso, cap }: { real: number; impreso: number; cap: number }) {
+  const lleno = impreso >= cap - 0.001;
+  const ancho = cap > 0 ? Math.min(100, (real / cap) * 100) : 0;
+  return (
+    <div className="h-2 w-24 overflow-hidden rounded bg-slate-200" title={lleno ? 'Lleno' : 'Hueco'}>
+      <div className={`h-full ${lleno ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${ancho}%` }} />
+    </div>
+  );
+}
+
+function TablaFurgones({
+  impresos,
+  cap,
+  frase,
+  guardada,
+  claveDe,
+}: {
+  impresos: FurgonImpreso[];
+  cap: number;
+  frase: string;
+  guardada: boolean;
+  claveDe: Map<string, string>;
+}) {
+  return (
+    <section className="mt-4">
+      <h2 className="text-sm font-semibold text-slate-800">Furgones</h2>
+      <p className="mt-1 text-sm text-slate-700">
+        {frase} {guardada ? 'Semana guardada.' : 'Vista previa.'}
+      </p>
+      <div className="mt-3 flex flex-col gap-3">
+        {impresos.map((f) => (
+          <section key={f.no} id={`furgon-${f.no}`} className="scroll-mt-6 rounded-lg border border-slate-200 bg-white">
+            <h3 className="border-b border-slate-100 px-3 py-2 text-sm font-medium text-slate-800">
+              Furgón {f.no}{f.dia ? ` · ${f.dia}` : ''}
+            </h3>
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="text-left text-[11px] text-slate-500">
+                  <th className="px-3 py-1.5 font-medium">Código</th>
+                  <th className="px-3 py-1.5 font-medium">Clave</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Cajas en este furgón</th>
+                  <th className="px-3 py-1.5 text-right font-medium">m³ en este furgón</th>
+                  <th className="px-3 py-1.5 font-medium">Nota</th>
+                </tr>
+              </thead>
+              <tbody>
+                {f.piezas.map((p, i) => (
+                  <tr key={`${f.no}-${p.codigo}-${p.relleno}-${i}`} className="border-t border-slate-100">
+                    <td className="px-3 py-1 font-mono">{p.codigo}</td>
+                    <td className="px-3 py-1">{claveDe.get(p.codigo) || p.codigo}</td>
+                    <td className="px-3 py-1 text-right tabular-nums">{qty(p.cajas)}</td>
+                    <td className="px-3 py-1 text-right tabular-nums">{m3(p.m3)}</td>
+                    <td className="px-3 py-1 text-slate-600">{p.relleno ? 'relleno' : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-slate-200 font-medium text-slate-800">
+                  <td className="px-3 py-2">Carga del furgón {f.no}</td>
+                  <td className="px-3 py-2">
+                    <BarraCarga real={f.m3Real} impreso={f.m3} cap={cap} />
+                    {f.soloDe != null && (
+                      <div className="mt-1 text-[11px] font-normal text-slate-500">furgón {f.no} de {f.soloDe}</div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-right tabular-nums">{qty(f.cajas)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{m3(f.m3)} m³ de {textoCapacidad(cap)}</td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </section>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function PlanPanel({
   payload,
   mrpSorted,
   flash,
   onSaved,
   soloLectura,
-  resumen,
 }: {
   payload: ReymaVivoPayload;
   mrpSorted: MrpDerived[];
   flash: (m: string) => void;
   onSaved: () => void;
   soloLectura: boolean;
-  resumen?: { sugerido: number; cantidad: number; parcial: number | null; guardada: boolean } | null;
 }) {
   const dias = diasMarcados(payload.modelo?.diasDespacho);
   const maxPorDia = maxDeclarado(payload.modelo?.maxFurgonesDia);
@@ -1781,14 +1936,6 @@ function PlanPanel({
         >
           Abrir la semana
         </Link>
-        {resumen && (
-          <span className="text-sm text-slate-800">
-            {resumen.sugerido.toLocaleString('es-GT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} furgones
-            {resumen.parcial != null ? ` · el furgón ${resumen.parcial} es el parcial` : ''}
-            {` · ${resumen.cantidad} en la lista`}
-            {resumen.guardada ? ' · semana guardada' : ' · vista previa'}
-          </span>
-        )}
         {plan && !soloLectura && (
           <button
             onClick={async () => {
