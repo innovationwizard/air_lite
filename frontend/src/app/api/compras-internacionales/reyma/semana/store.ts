@@ -66,6 +66,24 @@ function tablaAusente(error: { code?: string; message?: string } | null): boolea
     || (error.message ?? '').includes('reyma_lista_solo');
 }
 
+interface FurgonEscritura {
+  no: number;
+  dia: string | null;
+  dedicado: boolean;
+  lineas: { codigo: string; cajas: number; cubicaje: number }[];
+}
+
+function falloEscritura(error: { code?: string; message?: string }): StoreResult<never> {
+  const code = error.code ?? '';
+  const message = (error.message ?? '').replace(/^ERROR:\s*/, '');
+  if (code === 'PGRST202' || message.includes('reyma_guardar_propuesta') || message.includes('reyma_rearmar_desde')) {
+    return fail(503, 'Falta guardar la semana en una sola escritura. Corré la migración.');
+  }
+  if (code === 'P0001') return fail(409, message);
+  if (code === 'P0002') return fail(404, message);
+  return fail(500, message || 'No se pudo guardar la semana');
+}
+
 export async function leerUltimaSemana(
   db: SupabaseClient,
 ): Promise<StoreResult<{ semana: SemanaRow | null; furgones: FurgonRow[] }>> {
@@ -112,62 +130,27 @@ export async function guardarPropuesta(
     cubicaje: Map<string, number>;
   },
 ): Promise<StoreResult<{ semanaId: string }>> {
-  const { data: previas, error: errPrev } = await db
-    .from('reyma_semana')
-    .select('id, estado')
-    .eq('corte', input.corte)
-    .maybeSingle();
-  if (errPrev) return fail(500, errPrev.message);
-
-  let semanaId = previas?.id as string | undefined;
-  if (previas) {
-    const actuales = await leerFurgones(db, semanaId!);
-    if (!actuales.ok) return actuales;
-    if (previas.estado !== 'abierta' || actuales.data.some((f) => f.folio_fiscal)) {
-      return fail(409, 'Esa semana ya se envió o ya tiene factura. Editá las líneas, no la rearmes.');
-    }
-    const { error: delErr } = await db.from('reyma_furgon').delete().eq('semana_id', semanaId!);
-    if (delErr) return fail(500, delErr.message);
-    const { error: updErr } = await db.from('reyma_semana').update({
-      capacidad_m3: input.capacidad,
-      dias: input.dias,
-      max_por_dia: input.maxPorDia,
-    }).eq('id', semanaId!);
-    if (updErr) return fail(500, updErr.message);
-  } else {
-    const { data: creada, error: insErr } = await db.from('reyma_semana').insert({
-      corte: input.corte,
-      estado: 'abierta',
-      capacidad_m3: input.capacidad,
-      dias: input.dias,
-      max_por_dia: input.maxPorDia,
-      autor: input.autor,
-    }).select('id').single();
-    if (insErr) return fail(500, insErr.message);
-    semanaId = creada.id as string;
-  }
-
-  for (const f of input.furgones) {
-    const { data: row, error } = await db.from('reyma_furgon').insert({
-      semana_id: semanaId,
-      numero: f.no,
-      dia: f.dia,
-      dedicado: f.dedicado,
-      destino: 'bodega-san-jose',
-      estado: 'propuesto',
-    }).select('id').single();
-    if (error) return fail(500, error.message);
-    if (f.lineas.length === 0) continue;
-    const { error: linErr } = await db.from('reyma_furgon_linea').insert(f.lineas.map((l) => ({
-      furgon_id: row.id,
+  const escritos: FurgonEscritura[] = input.furgones.map((f) => ({
+    no: f.no,
+    dia: f.dia,
+    dedicado: f.dedicado,
+    lineas: f.lineas.map((l) => ({
       codigo: l.cod,
-      cajas_propuestas: l.cajas,
       cajas: l.cajas,
       cubicaje: input.cubicaje.get(l.cod) ?? l.cubicaje,
-    })));
-    if (linErr) return fail(500, linErr.message);
-  }
-  return { ok: true, data: { semanaId: semanaId! } };
+    })),
+  }));
+  const { data, error } = await db.rpc('reyma_guardar_propuesta', {
+    p_corte: input.corte,
+    p_capacidad: input.capacidad,
+    p_dias: input.dias,
+    p_max_por_dia: input.maxPorDia,
+    p_autor: input.autor,
+    p_furgones: escritos,
+  });
+  if (error) return falloEscritura(error);
+  if (typeof data !== 'string' || data === '') return fail(500, 'No se obtuvo la semana');
+  return { ok: true, data: { semanaId: data } };
 }
 
 export async function actualizarCapacidad(
@@ -543,30 +526,21 @@ export async function rearmarEnSemana(
     codigosSolo: input.codigosSolo,
     relleno: rellenoDe(input.orden.find((l) => l.codigo === CODIGO_RELLENO)?.cubicaje),
   });
-  if (cola.length > 0) {
-    const { error } = await db.from('reyma_furgon').delete().in('id', cola.map((f) => f.id));
-    if (error) return fail(500, error.message);
-  }
-  const estado = semana.data.estado === 'enviada' ? 'enviado' : 'propuesto';
-  for (const f of packed.furgones) {
-    const { data: row, error } = await db.from('reyma_furgon').insert({
-      semana_id: input.semanaId,
-      numero: f.no,
-      dia: f.dia,
-      dedicado: f.dedicado,
-      destino: 'bodega-san-jose',
-      estado,
-    }).select('id').single();
-    if (error) return fail(500, error.message);
-    if (f.lineas.length === 0) continue;
-    const { error: linErr } = await db.from('reyma_furgon_linea').insert(f.lineas.map((l) => ({
-      furgon_id: row.id,
+  const escritos: FurgonEscritura[] = packed.furgones.map((f) => ({
+    no: f.no,
+    dia: f.dia,
+    dedicado: f.dedicado,
+    lineas: f.lineas.map((l) => ({
       codigo: l.codigo,
-      cajas_propuestas: l.cajas,
       cajas: l.cajas,
       cubicaje: l.cubicaje,
-    })));
-    if (linErr) return fail(500, linErr.message);
-  }
+    })),
+  }));
+  const { error } = await db.rpc('reyma_rearmar_desde', {
+    p_semana_id: input.semanaId,
+    p_desde: input.desde,
+    p_furgones: escritos,
+  });
+  if (error) return falloEscritura(error);
   return { ok: true, data: { avisos: packed.avisos, sugerido: packed.sugerido } };
 }
