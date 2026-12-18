@@ -7,7 +7,7 @@ import { computeSaldos } from '../saldos';
 import { conciliar } from '../conciliacion';
 import { DESTINOS, nombreDestino } from '@/lib/reyma/destinos';
 import { entraEnPropuesta, fraccionMes, juevesDeLaSemana } from '../semana';
-import { CODIGO_RELLENO } from '../agruparFurgones';
+import { CODIGO_RELLENO, PAREJA_INICIAL, socioDe, type ParejaCajas } from '../agruparFurgones';
 import { imprimirFurgones } from '../furgonTabla';
 import type { ReymaVivoPayload } from '../types';
 import { descargarFurgonesPdf, type PdfFurgon } from './furgonPdf';
@@ -56,6 +56,8 @@ interface Carga {
   sugerencias: Record<string, boolean>;
   solos?: string[];
   solosDefinidos?: boolean;
+  parejas?: ParejaCajas[];
+  parejasDefinidas?: boolean;
 }
 
 const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -86,6 +88,9 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
   const [maxDia, setMaxDia] = useState('');
   const [solos, setSolos] = useState<string[]>([]);
   const [codigoSolo, setCodigoSolo] = useState('');
+  const [parejas, setParejas] = useState<ParejaCajas[]>([{ ...PAREJA_INICIAL }]);
+  const [codigoParejaA, setCodigoParejaA] = useState('');
+  const [codigoParejaB, setCodigoParejaB] = useState('');
   const hoy = hoyIso();
   const corte = juevesDeLaSemana(hoy);
 
@@ -101,24 +106,39 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
     }
     const sem = (await semR.json()) as Carga;
     setCarga(sem);
+    if (sem.parejasDefinidas) setParejas(sem.parejas ?? []);
+    else setParejas([{ ...PAREJA_INICIAL }]);
     if (sem.semana) {
       setCapacidad(String(sem.semana.capacidad_m3));
       setDias(sem.semana.dias ?? []);
       setMaxDia(String(sem.semana.max_por_dia));
     }
     if (vivoR.ok) {
-      const v = (await vivoR.json()) as ReymaVivoPayload;
-      setVivo(v);
-      if (sem.solosDefinidos) setSolos(sem.solos ?? []);
-      else if (v.config.codFurgonCompleto) setSolos([v.config.codFurgonCompleto]);
-      else setSolos([]);
-      if (!sem.semana) {
-        if (v.config.capacidadM3 != null) setCapacidad(String(v.config.capacidadM3));
-        setDias(v.modelo?.diasDespacho ?? []);
-        if (v.modelo?.maxFurgonesDia != null) setMaxDia(String(v.modelo.maxFurgonesDia));
+      try {
+        const v = (await vivoR.json()) as ReymaVivoPayload;
+        setVivo(v);
+        setError(null);
+        if (sem.solosDefinidos) setSolos(sem.solos ?? []);
+        else if (v.config.codFurgonCompleto) setSolos([v.config.codFurgonCompleto]);
+        else setSolos([]);
+        if (!sem.semana) {
+          if (v.config.capacidadM3 != null) setCapacidad(String(v.config.capacidadM3));
+          setDias(v.modelo?.diasDespacho ?? []);
+          if (v.modelo?.maxFurgonesDia != null) setMaxDia(String(v.modelo.maxFurgonesDia));
+        }
+      } catch {
+        setError('No se pudo leer el modelo');
       }
-    } else if (sem.solosDefinidos) {
-      setSolos(sem.solos ?? []);
+    } else {
+      let mensaje = `HTTP ${vivoR.status}`;
+      try {
+        const j = await vivoR.json();
+        if (j && typeof j.error === 'string' && j.error.trim() !== '') mensaje = j.error;
+      } catch {
+        mensaje = 'No se pudo leer el modelo';
+      }
+      setError(mensaje);
+      if (sem.solosDefinidos) setSolos(sem.solos ?? []);
     }
   }, []);
 
@@ -191,8 +211,8 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
   }, [vivo]);
 
   const armar = async () => {
+    if (!vivo) return;
     setError(null);
-    if (!vivo) { setAviso('El modelo todavía no carga'); return; }
     const cap = Number(capacidad);
     const max = Number(maxDia);
     const lineas = [...mrp]
@@ -212,6 +232,7 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
         max_por_dia: max,
         cod_furgon_completo: vivo.config.codFurgonCompleto ?? '',
         codigos_solo: solos,
+        parejas,
         lineas,
       }),
     });
@@ -224,20 +245,26 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
 
   const guardarLinea = async (f: Furgon, codigo: string, cajas: number) => {
     const lista = carga?.furgones ?? [];
+    const socio = socioDe(parejas, codigo);
     const actual = f.lineas.find((l) => l.codigo === codigo);
     const sig = lista.find((x) => x.numero === f.numero + 1);
     const sigLinea = sig?.lineas.find((l) => l.codigo === codigo);
     const suma = Number(actual?.cajas ?? 0) + Number(sigLinea?.cajas ?? 0);
     if (carga?.semana && !f.dedicado && sig && !sig.dedicado && sigLinea && cajas <= suma) {
       const err = await enviar('/api/compras-internacionales/reyma/semana/corte', 'POST', {
-        semana_id: carga.semana.id, numero: f.numero, codigo, cajas,
+        semana_id: carga.semana.id, numero: f.numero, codigo, cajas, parejas,
       });
       setAviso(err);
       if (!err) await cargar();
       return;
     }
+    if (socio && !f.lineas.some((l) => l.codigo === socio)) {
+      setAviso(`${clave.get(codigo) || codigo} viaja en pareja con ${clave.get(socio) || socio} y ese código no está en el furgón`);
+      return;
+    }
+    const lineas = socio ? [{ codigo, cajas }, { codigo: socio, cajas }] : [{ codigo, cajas }];
     const err = await enviar(`/api/compras-internacionales/reyma/semana/furgon/${f.id}`, 'PATCH', {
-      lineas: [{ codigo, cajas }],
+      lineas, parejas,
     });
     setAviso(err);
     if (!err) await cargar();
@@ -273,7 +300,7 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
     const r = await fetch('/api/compras-internacionales/reyma/semana/rearmar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ semana_id: carga.semana.id, numero, codigos_solo: solos, lineas }),
+      body: JSON.stringify({ semana_id: carga.semana.id, numero, codigos_solo: solos, parejas, lineas }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { setAviso(j.error ?? `HTTP ${r.status}`); return; }
@@ -377,7 +404,8 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
         </section>
       )}
 
-      <section className="mb-4 rounded-lg border border-slate-200 bg-white p-4 text-sm">
+      <div className="mb-4 grid gap-3 md:grid-cols-2">
+      <section className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 text-sm">
         <h2 className="mb-2 font-medium text-slate-800">Viajan solos</h2>
         <p className="mb-2 text-xs text-slate-500">Cada uno llena furgones enteros y no se mezcla. El resto del pedido se parte si no cabe.</p>
         <ul className="mb-2 flex flex-wrap gap-2">
@@ -393,14 +421,14 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
         </ul>
         {!soloLectura && (
           <div className="flex flex-wrap gap-2">
-            <select value={codigoSolo} onChange={(e) => setCodigoSolo(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-xs">
+            <select value={codigoSolo} onChange={(e) => setCodigoSolo(e.target.value)} className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-xs">
               <option value="">Agregar código</option>
-              {(vivo?.rows ?? []).filter((r) => !solos.includes(r.cod)).map((r) => (
+              {(vivo?.rows ?? []).filter((r) => !solos.includes(r.cod) && !parejas.some((p) => p.a === r.cod || p.b === r.cod)).map((r) => (
                 <option key={r.cod} value={r.cod}>{r.clave} · {r.desc || r.prodReyma}</option>
               ))}
             </select>
             <button type="button" className="rounded border border-slate-300 px-2 py-1 text-xs" onClick={() => {
-              if (codigoSolo && !solos.includes(codigoSolo)) setSolos([...solos, codigoSolo]);
+              if (codigoSolo && !solos.includes(codigoSolo) && !parejas.some((p) => p.a === codigoSolo || p.b === codigoSolo)) setSolos([...solos, codigoSolo]);
               setCodigoSolo('');
             }}>Agregar</button>
             <button type="button" className="rounded border border-slate-300 px-2 py-1 text-xs" onClick={() => {
@@ -412,6 +440,53 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
           </div>
         )}
       </section>
+      <section className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 text-sm">
+        <h2 className="mb-2 font-medium text-slate-800">Viajan en pareja</h2>
+        <p className="mb-2 text-xs text-slate-500">Viajan juntos, con la misma cantidad de cajas, en cada furgón. Si uno pide más, ese sobrante se queda fuera. Lo que no cabe sigue en el siguiente.</p>
+        <ul className="mb-2 flex flex-wrap gap-2">
+          {parejas.map((p) => (
+            <li key={`${p.a}+${p.b}`} className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs">
+              <span className="font-mono">{clave.get(p.a) || p.a} + {clave.get(p.b) || p.b}</span>
+              {!soloLectura && (
+                <button type="button" className="text-slate-500" onClick={() => setParejas(parejas.filter((x) => x.a !== p.a || x.b !== p.b))} aria-label={`Quitar ${p.a} + ${p.b}`}>×</button>
+              )}
+            </li>
+          ))}
+          {parejas.length === 0 && <li className="text-xs text-slate-500">Ninguna. Cada producto viaja por su cuenta.</li>}
+        </ul>
+        {!soloLectura && (
+          <div className="flex flex-wrap gap-2">
+            <select value={codigoParejaA} onChange={(e) => setCodigoParejaA(e.target.value)} className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-xs">
+              <option value="">Primer código</option>
+              {(vivo?.rows ?? []).filter((r) => r.cod !== CODIGO_RELLENO && !solos.includes(r.cod) && !parejas.some((p) => p.a === r.cod || p.b === r.cod)).map((r) => (
+                <option key={r.cod} value={r.cod}>{r.clave} · {r.desc || r.prodReyma}</option>
+              ))}
+            </select>
+            <select value={codigoParejaB} onChange={(e) => setCodigoParejaB(e.target.value)} className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-xs">
+              <option value="">Segundo código</option>
+              {(vivo?.rows ?? []).filter((r) => r.cod !== CODIGO_RELLENO && r.cod !== codigoParejaA && !solos.includes(r.cod) && !parejas.some((p) => p.a === r.cod || p.b === r.cod)).map((r) => (
+                <option key={r.cod} value={r.cod}>{r.clave} · {r.desc || r.prodReyma}</option>
+              ))}
+            </select>
+            <button type="button" className="rounded border border-slate-300 px-2 py-1 text-xs" onClick={() => {
+              if (!codigoParejaA || !codigoParejaB || codigoParejaA === codigoParejaB) return;
+              if (codigoParejaA === CODIGO_RELLENO || codigoParejaB === CODIGO_RELLENO) return;
+              if (solos.includes(codigoParejaA) || solos.includes(codigoParejaB)) return;
+              if (parejas.some((p) => p.a === codigoParejaA || p.b === codigoParejaA || p.a === codigoParejaB || p.b === codigoParejaB)) return;
+              setParejas([...parejas, { a: codigoParejaA, b: codigoParejaB }]);
+              setCodigoParejaA('');
+              setCodigoParejaB('');
+            }}>Agregar</button>
+            <button type="button" className="rounded border border-slate-300 px-2 py-1 text-xs" onClick={() => {
+              void enviar('/api/compras-internacionales/reyma/semana/parejas', 'POST', { parejas }).then(async (err) => {
+                setAviso(err ?? 'Lista guardada');
+                if (!err) await cargar();
+              });
+            }}>Guardar lista</button>
+          </div>
+        )}
+      </section>
+      </div>
 
       <div className="mb-4 flex flex-wrap gap-2">
         {!soloLectura && (
@@ -547,6 +622,7 @@ export function SemanaClient({ soloLectura }: { soloLectura: boolean }) {
                                   desde: f.numero,
                                   codigo: l.codigo,
                                   hacia: v === 'fuera' ? null : Number(v),
+                                  parejas,
                                 }).then(async (err) => { setAviso(err); if (!err) await cargar(); });
                               }}
                             >
