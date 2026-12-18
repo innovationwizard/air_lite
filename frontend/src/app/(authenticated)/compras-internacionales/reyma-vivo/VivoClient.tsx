@@ -23,6 +23,7 @@ import {
   agruparFurgones,
   rellenoDe,
   CODIGO_RELLENO,
+  PAREJA_INICIAL,
   vistaAgrupada,
   vistaEnOrden,
   type FurgonVista,
@@ -893,6 +894,8 @@ interface SemanaCorta {
   }[];
   solos?: string[];
   solosDefinidos?: boolean;
+  parejas?: { a: string; b: string }[];
+  parejasDefinidas?: boolean;
 }
 
 function CeldaEscribirCantidad({
@@ -978,6 +981,9 @@ function TabMrp({
     const solos = semanaVista?.solosDefinidos
       ? (semanaVista.solos ?? [])
       : (payload.config.codFurgonCompleto ? [payload.config.codFurgonCompleto] : []);
+    const parejas = semanaVista?.parejasDefinidas
+      ? (semanaVista.parejas ?? [])
+      : [{ ...PAREJA_INICIAL }];
     const furgones: FurgonVista[] = guardada
       ? (guardada.furgones ?? []).map((f) => ({
           no: f.numero,
@@ -994,6 +1000,7 @@ function TabMrp({
             dias: diasMarcados(payload.modelo?.diasDespacho),
             maxPorDia: maxDeclarado(payload.modelo?.maxFurgonesDia) ?? undefined,
             codigosSolo: solos,
+            parejas,
             relleno: conRelleno ? rellenoDe(mrpSorted.find((r) => r.cod === CODIGO_RELLENO)?.m) : null,
           },
         ).furgones;

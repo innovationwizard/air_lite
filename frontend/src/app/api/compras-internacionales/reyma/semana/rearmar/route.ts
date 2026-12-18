@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { parejasDeLista } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/agruparFurgones';
 import { badRequest, withWriteAuth } from '../../lib';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { rearmarEnSemana } from '../store';
@@ -33,6 +34,7 @@ export async function POST(request: Request) {
     desde,
     orden: ordenadas,
     codigosSolo,
+    parejas: parejasDeLista(ctx.body.parejas),
   });
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
   return NextResponse.json({ ok: true, avisos: r.data.avisos, sugerido: r.data.sugerido });

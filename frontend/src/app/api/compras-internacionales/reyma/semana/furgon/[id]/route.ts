@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { parejasDeLista } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/agruparFurgones';
 import { badRequest, withWriteAuth } from '../../../lib';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { actualizarFurgon } from '../../store';
@@ -27,6 +28,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     cliente: body.cliente === null || typeof body.cliente === 'string' ? body.cliente as string | null : undefined,
     nota: typeof body.nota === 'string' ? body.nota : undefined,
     lineas,
+    parejas: parejasDeLista(body.parejas),
   });
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
   return NextResponse.json({ ok: true });

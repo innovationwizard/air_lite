@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { WORKBOOK_CONSTANTS, type MrpDerived } from '@/app/(authenticated)/compras-internacionales/reyma/engine';
+import { parejasDeLista } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/agruparFurgones';
 import { proponerSemana, esJueves } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/semana';
 import type { PlanOpts } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/planificacion';
 import { autor, badRequest, withReadAuth, withWriteAuth } from '../lib';
@@ -7,7 +8,9 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import {
   actualizarCapacidad,
   guardarPropuesta,
+  guardarParejas,
   guardarSolos,
+  leerParejas,
   leerSolos,
   leerUltimaSemana,
   type StoreResult,
@@ -48,6 +51,7 @@ export async function GET() {
 
   const sugerencias = await sugerirRecibidos(db, semana.data.furgones);
   const solos = await leerSolos(db);
+  const parejas = await leerParejas(db);
 
   return NextResponse.json({
     semana: semana.data.semana,
@@ -58,6 +62,8 @@ export async function GET() {
     sugerencias,
     solos: solos.ok ? solos.data.codigos : [],
     solosDefinidos: solos.ok ? solos.data.definidos : false,
+    parejas: parejas.ok ? parejas.data.parejas : [],
+    parejasDefinidas: parejas.ok ? parejas.data.definidos : false,
   });
 }
 
@@ -138,8 +144,9 @@ export async function POST(request: Request) {
   const codigosSolo = Array.isArray(body.codigos_solo)
     ? body.codigos_solo.filter((c): c is string => typeof c === 'string')
     : undefined;
-  const opts: PlanOpts & { codigosSolo?: string[] } = {
-    capacidadM3: capacidad, codFurgonCompleto: codCompleto, dias, maxPorDia, codigosSolo,
+  const parejas = parejasDeLista(body.parejas);
+  const opts: PlanOpts & { codigosSolo?: string[]; parejas?: typeof parejas } = {
+    capacidadM3: capacidad, codFurgonCompleto: codCompleto, dias, maxPorDia, codigosSolo, parejas,
   };
   const propuesta = proponerSemana(filas, opts);
   if (propuesta.furgones.length === 0) {
@@ -150,6 +157,11 @@ export async function POST(request: Request) {
   const db = createServiceRoleClient();
   if (codigosSolo) {
     const lista = await guardarSolos(db, codigosSolo, autor(user));
+    if (!lista.ok && lista.status !== 503) return respuesta(lista);
+    if (!lista.ok) avisos.push(lista.error);
+  }
+  if (parejas) {
+    const lista = await guardarParejas(db, parejas, autor(user));
     if (!lista.ok && lista.status !== 503) return respuesta(lista);
     if (!lista.ok) avisos.push(lista.error);
   }

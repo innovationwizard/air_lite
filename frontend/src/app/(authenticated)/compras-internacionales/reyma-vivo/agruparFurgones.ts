@@ -4,8 +4,11 @@
  * Las líneas llegan en el orden del recorrido (menor cobertura primero).
  * Esta función no las reordena. Un código de `codigosSolo` viaja solo, en
  * furgones de floor(capacidad / cubicaje); lo que no completa otro furgón
- * de ese código no se sube. Un producto suelto que no cabe se parte, y el
- * resto es la primera línea del furgón siguiente.
+ * de ese código no se sube. Una pareja viaja junta: las mismas cajas de
+ * cada código en cada furgón, desde que aparece el primero de los dos.
+ * El que pide de más se queda fuera. Si la pareja no cabe, sigue en el
+ * furgón siguiente y otro producto puede usar el hueco. Un producto suelto
+ * que no cabe se parte, y el resto es la primera línea del furgón siguiente.
  *
  * Después del armado, el hueco de cada furgón mixto se llena con
  * `CODIGO_RELLENO` cuando el llamador pasa su cubicaje. Entran las cajas
@@ -14,6 +17,99 @@
 
 /** Vaso térmico 8. Llena el hueco de los furgones mixtos. */
 export const CODIGO_RELLENO = '77201000';
+
+export interface ParejaCajas {
+  a: string;
+  b: string;
+}
+
+/** Tapa 16–32 oz y envase 16 oz. La lista arranca con esta pareja si nadie guardó otra. */
+export const PAREJA_INICIAL: ParejaCajas = { a: '77201014', b: '77201041' };
+
+export function validarParejas(
+  parejas: ParejaCajas[],
+): { ok: true; parejas: ParejaCajas[] } | { ok: false; error: string } {
+  const out: ParejaCajas[] = [];
+  const vistos = new Set<string>();
+  for (const p of parejas) {
+    const a = p.a.trim();
+    const b = p.b.trim();
+    if (!a || !b) return { ok: false, error: 'La pareja lleva dos códigos' };
+    if (a === b) return { ok: false, error: 'Una pareja son dos códigos distintos' };
+    if (a === CODIGO_RELLENO || b === CODIGO_RELLENO) {
+      return { ok: false, error: 'El relleno del furgón no viaja en pareja' };
+    }
+    if (vistos.has(a) || vistos.has(b)) return { ok: false, error: 'Un código no puede estar en dos parejas' };
+    vistos.add(a);
+    vistos.add(b);
+    out.push({ a, b });
+  }
+  return { ok: true, parejas: out };
+}
+
+/** La primera pareja válida de cada código. El relleno y un código repetido no entran. */
+export function indiceParejas(parejas: ParejaCajas[] | undefined, avisos?: string[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const p of parejas ?? []) {
+    const a = p.a.trim();
+    const b = p.b.trim();
+    if (!a || !b || a === b) continue;
+    if (a === CODIGO_RELLENO || b === CODIGO_RELLENO) {
+      avisos?.push(`${a} y ${b}: el relleno del furgón no viaja en pareja`);
+      continue;
+    }
+    if (map.has(a) || map.has(b)) {
+      avisos?.push(`${a} y ${b}: un código ya está en otra pareja`);
+      continue;
+    }
+    map.set(a, b);
+    map.set(b, a);
+  }
+  return map;
+}
+
+export function socioDe(parejas: ParejaCajas[] | undefined, codigo: string): string | null {
+  return indiceParejas(parejas).get(codigo.trim()) ?? null;
+}
+
+/** Al cambiar las cajas de un código, la pareja del mismo furgón queda con ese mismo número. */
+export function lineasConPareja(
+  lineas: { codigo: string; cajas: number }[],
+  presentes: Set<string>,
+  parejas: ParejaCajas[] | undefined,
+): { ok: true; lineas: { codigo: string; cajas: number }[] } | { ok: false; error: string } {
+  const out = lineas.map((l) => ({ codigo: l.codigo, cajas: l.cajas }));
+  for (const l of lineas) {
+    const socio = socioDe(parejas, l.codigo);
+    if (!socio) continue;
+    const ya = out.find((x) => x.codigo === socio);
+    if (ya) {
+      if (Math.abs(ya.cajas - l.cajas) > 1e-6) {
+        return { ok: false, error: `${l.codigo} y ${socio} tienen que llevar las mismas cajas` };
+      }
+      continue;
+    }
+    if (!presentes.has(socio)) {
+      return { ok: false, error: `${l.codigo} viaja en pareja con ${socio} y ese código no está en el furgón` };
+    }
+    out.push({ codigo: socio, cajas: l.cajas });
+  }
+  return { ok: true, lineas: out };
+}
+
+export function parejasDeLista(raw: unknown): ParejaCajas[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ParejaCajas[] = [];
+  for (const item of raw) {
+    if (Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string') {
+      out.push({ a: item[0], b: item[1] });
+    } else if (item && typeof item === 'object') {
+      const o = item as { a?: unknown; b?: unknown };
+      if (typeof o.a === 'string' && typeof o.b === 'string') out.push({ a: o.a, b: o.b });
+    }
+  }
+  return out;
+}
 
 export function rellenoDe(cubicaje: number | null | undefined): { codigo: string; cubicaje: number } | null {
   if (typeof cubicaje !== 'number' || !Number.isFinite(cubicaje) || !(cubicaje > 0)) return null;
@@ -45,6 +141,8 @@ export interface AgruparSettings {
   dias?: string[];
   maxPorDia?: number;
   codigosSolo?: string[];
+  /** Pares que viajan con las mismas cajas en cada furgón. Un arreglo vacío no amarra a nadie. */
+  parejas?: ParejaCajas[];
   /** Cuántos furgones ya quedaron antes. El primero de este resultado sigue esa cuenta. */
   yaArmados?: number;
   /** Cajas extra para llenar el hueco de cada furgón mixto. Un dedicado no lo recibe. */
@@ -81,6 +179,14 @@ export function agruparFurgones(lineas: AgruparLineaIn[], settings: AgruparSetti
   const abiertos: Abierto[] = [];
   const sinSubir: AgruparLinea[] = [];
   const avisos: string[] = [];
+  const parejaDe = indiceParejas(settings.parejas, avisos);
+  for (const [codigo, socio] of parejaDe) {
+    if (codigo > socio) continue;
+    const estabaA = solos.delete(codigo);
+    const estabaB = solos.delete(socio);
+    if (estabaA || estabaB) avisos.push(`${codigo} y ${socio} viajan en pareja, no solos`);
+  }
+  const colocados = new Set<string>();
   let actual: Abierto | null = null;
 
   const abrir = (dedicado: boolean): Abierto => {
@@ -97,6 +203,53 @@ export function agruparFurgones(lineas: AgruparLineaIn[], settings: AgruparSetti
   };
 
   for (const linea of orden) {
+    if (colocados.has(linea.codigo)) continue;
+    const socio = parejaDe.get(linea.codigo);
+    if (socio) {
+      colocados.add(linea.codigo);
+      colocados.add(socio);
+      const otra = orden.find((l) => l.codigo === socio);
+      if (!otra) {
+        sinSubir.push({ codigo: linea.codigo, cajas: linea.cajas, cubicaje: linea.cubicaje });
+        avisos.push(`${linea.codigo}: su pareja ${socio} no tiene cajas y se queda fuera`);
+        continue;
+      }
+      const matched = Math.min(linea.cajas, otra.cajas);
+      if (linea.cajas - matched > 1e-9) {
+        sinSubir.push({ codigo: linea.codigo, cajas: linea.cajas - matched, cubicaje: linea.cubicaje });
+        avisos.push(`${linea.codigo}: ${linea.cajas - matched} cajas no viajan en pareja y se quedan fuera`);
+      }
+      if (otra.cajas - matched > 1e-9) {
+        sinSubir.push({ codigo: otra.codigo, cajas: otra.cajas - matched, cubicaje: otra.cubicaje });
+        avisos.push(`${otra.codigo}: ${otra.cajas - matched} cajas no viajan en pareja y se quedan fuera`);
+      }
+      let resto = matched;
+      const porPar = linea.cubicaje + otra.cubicaje;
+      while (resto > 1e-9) {
+        if (!actual || actual.dedicado) actual = abrir(false);
+        const espacio = cap - actual.totalM3;
+        const caben = Math.floor((espacio + 1e-9) / porPar);
+        if (caben < 1) {
+          if (actual.totalM3 <= 1e-9) {
+            sinSubir.push({ codigo: linea.codigo, cajas: resto, cubicaje: linea.cubicaje });
+            sinSubir.push({ codigo: otra.codigo, cajas: resto, cubicaje: otra.cubicaje });
+            avisos.push(`${linea.codigo} y ${otra.codigo}: una pareja de cajas no cabe en el furgón`);
+            abiertos.pop();
+            actual = null;
+            break;
+          }
+          actual = abrir(false);
+          continue;
+        }
+        const poner = Math.min(resto, caben);
+        agregar(actual, linea.codigo, poner, linea.cubicaje);
+        agregar(actual, otra.codigo, poner, otra.cubicaje);
+        resto -= poner;
+        if (resto > 1e-9) actual = null;
+      }
+      continue;
+    }
+
     if (solos.has(linea.codigo)) {
       const porFurgon = Math.floor(cap / linea.cubicaje);
       let resto = linea.cajas;
@@ -228,8 +381,33 @@ export type CorteResult =
   | { ok: true; furgones: FurgonCorte[] }
   | { ok: false; error: string };
 
-/** El código sigue en el furgón siguiente. Las cajas de este furgón cambian y el complemento queda en el otro. La suma de los dos no se mueve. */
+/** El código sigue en el furgón siguiente. Las cajas de este furgón cambian y el complemento queda en el otro. La suma de los dos no se mueve. Si el código va en pareja, el otro código recibe el mismo corte. */
 export function aplicarCorte(
+  furgones: FurgonCorte[],
+  numero: number,
+  codigo: string,
+  cajas: number,
+  parejas?: ParejaCajas[],
+): CorteResult {
+  const una = cortarUna(furgones, numero, codigo, cajas);
+  const socio = socioDe(parejas, codigo);
+  if (!una.ok || !socio) return una;
+  const dos = cortarUna(una.furgones, numero, socio, cajas);
+  if (!dos.ok) {
+    if (dos.error === 'Ese producto no sigue en el furgón siguiente') {
+      return { ok: false, error: `La pareja ${socio} no sigue en el furgón siguiente` };
+    }
+    return { ok: false, error: 'La pareja no tiene las mismas cajas en estos dos furgones' };
+  }
+  const cajasDe = (numeroF: number, cod: string) =>
+    dos.furgones.find((f) => f.numero === numeroF)?.lineas.find((l) => l.codigo === cod)?.cajas ?? 0;
+  const iguales = Math.abs(cajasDe(numero, codigo) - cajasDe(numero, socio)) <= 1e-6
+    && Math.abs(cajasDe(numero + 1, codigo) - cajasDe(numero + 1, socio)) <= 1e-6;
+  if (!iguales) return { ok: false, error: 'La pareja no tiene las mismas cajas en estos dos furgones' };
+  return dos;
+}
+
+function cortarUna(
   furgones: FurgonCorte[],
   numero: number,
   codigo: string,
@@ -257,8 +435,25 @@ export function aplicarCorte(
   return { ok: true, furgones: copia };
 }
 
-/** Mueve una línea suelta a otro furgón, o la saca del despacho cuando `hacia` es null. */
+/** Mueve una línea suelta a otro furgón, o la saca del despacho cuando `hacia` es null. La pareja se mueve con ella. */
 export function moverLinea(
+  furgones: FurgonCorte[],
+  desde: number,
+  codigo: string,
+  hacia: number | null,
+  parejas?: ParejaCajas[],
+): CorteResult {
+  const una = moverUna(furgones, desde, codigo, hacia);
+  const socio = socioDe(parejas, codigo);
+  if (!una.ok || !socio) return una;
+  const src = furgones.find((f) => f.numero === desde);
+  if (!src?.lineas.some((l) => l.codigo === socio)) {
+    return { ok: false, error: `La pareja ${socio} no está en ese furgón` };
+  }
+  return moverUna(una.furgones, desde, socio, hacia);
+}
+
+function moverUna(
   furgones: FurgonCorte[],
   desde: number,
   codigo: string,

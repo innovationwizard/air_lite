@@ -103,6 +103,87 @@ describe('agruparFurgones', () => {
     expect(sugerido).toBeCloseTo(4.25);
   });
 
+  it('la pareja viaja con las mismas cajas y el sobrante del mayor se queda fuera', () => {
+    const { furgones, sinSubir, avisos } = agruparFurgones([
+      { codigo: 'A', cajas: 8, cubicaje: 1 },
+      { codigo: 'B', cajas: 5, cubicaje: 1 },
+      { codigo: 'C', cajas: 3, cubicaje: 1 },
+    ], { capacidadM3: CAP, parejas: [{ a: 'A', b: 'B' }] });
+    expect(furgones[0].dedicado).toBe(false);
+    expect(furgones[0].lineas).toEqual([
+      { codigo: 'A', cajas: 5, cubicaje: 1 },
+      { codigo: 'B', cajas: 5, cubicaje: 1 },
+    ]);
+    expect(furgones[1].lineas).toEqual([{ codigo: 'C', cajas: 3, cubicaje: 1 }]);
+    expect(sinSubir).toEqual([{ codigo: 'A', cajas: 3, cubicaje: 1 }]);
+    expect(avisos.some((t) => t.includes('A') && t.includes('3'))).toBe(true);
+  });
+
+  it('parte la pareja y el producto que sigue usa el hueco del último furgón', () => {
+    const { furgones } = agruparFurgones([
+      { codigo: 'A', cajas: 6, cubicaje: 1 },
+      { codigo: 'C', cajas: 3, cubicaje: 1 },
+      { codigo: 'B', cajas: 6, cubicaje: 1 },
+    ], { capacidadM3: 10, parejas: [{ a: 'A', b: 'B' }] });
+    expect(furgones[0].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['A', 5], ['B', 5]]);
+    expect(furgones[1].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['A', 1], ['B', 1], ['C', 3]]);
+  });
+
+  it('si la pareja no tiene cajas de uno, el otro se queda fuera', () => {
+    const { furgones, sinSubir } = agruparFurgones(
+      [{ codigo: 'A', cajas: 4, cubicaje: 1 }],
+      { capacidadM3: CAP, parejas: [{ a: 'A', b: 'B' }] },
+    );
+    expect(furgones).toHaveLength(0);
+    expect(sinSubir).toEqual([{ codigo: 'A', cajas: 4, cubicaje: 1 }]);
+  });
+
+  it('una pareja que no cabe en un furgón vacío no abre furgón', () => {
+    const { furgones, sinSubir } = agruparFurgones([
+      { codigo: 'A', cajas: 2, cubicaje: 6 },
+      { codigo: 'B', cajas: 2, cubicaje: 6 },
+    ], { capacidadM3: 10, parejas: [{ a: 'A', b: 'B' }] });
+    expect(furgones).toHaveLength(0);
+    expect(sinSubir.map((l) => [l.codigo, l.cajas])).toEqual([['A', 2], ['B', 2]]);
+  });
+
+  it('un código que está en las dos listas viaja en pareja, y el relleno sigue llenando el mixto', () => {
+    const { furgones, avisos } = agruparFurgones([
+      { codigo: 'A', cajas: 2, cubicaje: 1 },
+      { codigo: 'B', cajas: 2, cubicaje: 1 },
+    ], {
+      capacidadM3: 10,
+      codigosSolo: ['A'],
+      parejas: [{ a: 'A', b: 'B' }],
+      relleno: { codigo: '77201000', cubicaje: 1 },
+    });
+    expect(furgones).toHaveLength(1);
+    expect(furgones[0].dedicado).toBe(false);
+    expect(furgones[0].lineas.map((l) => [l.codigo, l.cajas])).toEqual([
+      ['A', 2],
+      ['B', 2],
+      ['77201000', 6],
+    ]);
+    expect(avisos.some((t) => t.includes('en pareja, no solos'))).toBe(true);
+  });
+
+  it('tapa y vaso de 16 onzas: 553 cajas de cada uno llenan un furgón de 100', () => {
+    const tapa = 0.03965;
+    const vaso = 0.141;
+    const { furgones, sinSubir } = agruparFurgones([
+      { codigo: '77201014', cajas: 1257, cubicaje: tapa },
+      { codigo: '77201041', cajas: 800, cubicaje: vaso },
+    ], { capacidadM3: CAP, parejas: [{ a: '77201014', b: '77201041' }] });
+    expect(furgones.map((f) => f.lineas.map((l) => l.cajas))).toEqual([
+      [553, 553],
+      [247, 247],
+    ]);
+    expect(furgones.every((f) => !f.dedicado)).toBe(true);
+    expect(sinSubir).toEqual([{ codigo: '77201014', cajas: 457, cubicaje: tapa }]);
+    expect(furgones[0].totalM3).toBeLessThanOrEqual(CAP + 1e-9);
+    expect(furgones[1].totalM3).toBeLessThanOrEqual(CAP + 1e-9);
+  });
+
   it('asigna días en orden y deja sin día lo que pasa el cupo', () => {
     const { furgones, avisos } = agruparFurgones(
       [{ codigo: 'X', cajas: 400, cubicaje: 1 }],
@@ -154,6 +235,65 @@ describe('editar la agrupación', () => {
     if (!r.ok) return;
     expect(r.furgones[0].lineas.map((l) => l.codigo)).toEqual(['A']);
     expect(r.furgones[1].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['C', 3], ['B', 4]]);
+  });
+
+  const pareja = [{ a: 'A', b: 'B' }];
+
+  it('el corte de un código de la pareja mueve las mismas cajas del otro', () => {
+    const furgones: FurgonCorte[] = [
+      { numero: 1, dia: null, dedicado: false, lineas: [
+        { codigo: 'A', cajas: 5, cajasPropuestas: 5, cubicaje: 1 },
+        { codigo: 'B', cajas: 5, cajasPropuestas: 5, cubicaje: 1 },
+      ] },
+      { numero: 2, dia: null, dedicado: false, lineas: [
+        { codigo: 'A', cajas: 3, cajasPropuestas: 3, cubicaje: 1 },
+        { codigo: 'B', cajas: 3, cajasPropuestas: 3, cubicaje: 1 },
+      ] },
+    ];
+    const r = aplicarCorte(furgones, 1, 'A', 4, pareja);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.furgones[0].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['A', 4], ['B', 4]]);
+    expect(r.furgones[1].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['A', 4], ['B', 4]]);
+  });
+
+  it('mover un código de la pareja mueve al otro al mismo furgón', () => {
+    const furgones: FurgonCorte[] = [
+      { numero: 1, dia: null, dedicado: false, lineas: [
+        { codigo: 'A', cajas: 5, cajasPropuestas: 5, cubicaje: 1 },
+        { codigo: 'B', cajas: 5, cajasPropuestas: 5, cubicaje: 1 },
+        { codigo: 'C', cajas: 1, cajasPropuestas: 1, cubicaje: 1 },
+      ] },
+      { numero: 2, dia: null, dedicado: false, lineas: [
+        { codigo: 'D', cajas: 1, cajasPropuestas: 1, cubicaje: 1 },
+      ] },
+    ];
+    const r = moverLinea(furgones, 1, 'A', 2, pareja);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.furgones[0].lineas.map((l) => l.codigo)).toEqual(['C']);
+    expect(r.furgones[1].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['D', 1], ['A', 5], ['B', 5]]);
+  });
+
+  it('rearmar deja igual el furgón congelado y arma el resto de la pareja con las mismas cajas', () => {
+    const congelados: FurgonCorte[] = [{
+      numero: 1, dia: 'Lunes', dedicado: false,
+      lineas: [
+        { codigo: 'A', cajas: 2, cajasPropuestas: 2, cubicaje: 1 },
+        { codigo: 'B', cajas: 2, cajasPropuestas: 2, cubicaje: 1 },
+      ],
+    }];
+    const r = rearmarDesde(
+      [
+        { codigo: 'A', cajas: 6, cubicaje: 1 },
+        { codigo: 'B', cajas: 6, cubicaje: 1 },
+      ],
+      congelados,
+      { capacidadM3: 10, parejas: pareja },
+    );
+    expect(congelados[0].lineas.map((l) => l.cajas)).toEqual([2, 2]);
+    expect(r.furgones[0].no).toBe(2);
+    expect(r.furgones[0].lineas.map((l) => [l.codigo, l.cajas])).toEqual([['A', 4], ['B', 4]]);
   });
 
   it('rearmar desde el 2 conserva las cajas editadas del 1', () => {

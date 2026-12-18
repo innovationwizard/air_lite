@@ -108,6 +108,32 @@ describe('proponerSemana', () => {
     }
     expect(avisos.some((t) => t.includes('77201000'))).toBe(true);
   });
+
+  it('sin lista guardada, la tapa y el vaso de 16 onzas viajan con las mismas cajas', () => {
+    const { furgones, sinSubir } = proponerSemana([
+      fila({ cod: '77201014', w: 8, m: 1, l: 0.2 }),
+      fila({ cod: '77201041', w: 5, m: 1, l: 1 }),
+      fila({ cod: 'C', w: 3, m: 1, l: 2 }),
+    ], { ...OPTS, codigosSolo: [] });
+    const cajas = (cod: string) => furgones.flatMap((f) => f.lineas).filter((l) => l.cod === cod)
+      .reduce((s, l) => s + l.cajas, 0);
+    expect(cajas('77201014')).toBe(5);
+    expect(cajas('77201041')).toBe(5);
+    expect(cajas('C')).toBe(3);
+    expect(sinSubir).toEqual([{ codigo: '77201014', cajas: 3, cubicaje: 1 }]);
+  });
+
+  it('una lista de parejas vacía no amarra la pareja inicial', () => {
+    const { furgones, sinSubir } = proponerSemana([
+      fila({ cod: '77201014', w: 4, m: 1, l: 0.2 }),
+      fila({ cod: '77201041', w: 2, m: 1, l: 1 }),
+    ], { ...OPTS, parejas: [] });
+    const cajas = (cod: string) => furgones.flatMap((f) => f.lineas).filter((l) => l.cod === cod)
+      .reduce((s, l) => s + l.cajas, 0);
+    expect(cajas('77201014')).toBe(4);
+    expect(cajas('77201041')).toBe(2);
+    expect(sinSubir).toEqual([]);
+  });
 });
 
 describe('edición y enlace', () => {

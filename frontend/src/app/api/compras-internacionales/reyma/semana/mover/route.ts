@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { parejasDeLista } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/agruparFurgones';
 import { badRequest, withWriteAuth } from '../../lib';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { moverEnSemana } from '../store';
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
   if (!semanaId || !codigo) return badRequest('semana_id y codigo requeridos');
   if (!Number.isInteger(desde) || desde < 1) return badRequest('furgón de origen inválido');
   if (hacia !== null && (!Number.isInteger(hacia) || hacia < 1)) return badRequest('furgón de destino inválido');
-  const r = await moverEnSemana(createServiceRoleClient(), semanaId, desde, codigo, hacia);
+  const r = await moverEnSemana(createServiceRoleClient(), semanaId, desde, codigo, hacia, parejasDeLista(ctx.body.parejas));
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
   return NextResponse.json({ ok: true });
 }

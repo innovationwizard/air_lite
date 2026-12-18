@@ -5,7 +5,14 @@
  * cuando esa fila trae cubicaje.
  */
 import { WORKBOOK_CONSTANTS, type MrpDerived } from '../reyma/engine';
-import { agruparFurgones, rellenoDe, CODIGO_RELLENO, type AgruparLinea } from './agruparFurgones';
+import {
+  agruparFurgones,
+  rellenoDe,
+  CODIGO_RELLENO,
+  PAREJA_INICIAL,
+  type AgruparLinea,
+  type ParejaCajas,
+} from './agruparFurgones';
 import { type PlanFurgon, type PlanOpts } from './planificacion';
 
 export const DESTINO_DIRECTA = 'entrega-directa';
@@ -54,6 +61,11 @@ export interface ProponerOpts extends PlanOpts {
    * Si no viene, se usa `codFurgonCompleto`.
    */
   codigosSolo?: string[];
+  /**
+   * Parejas que viajan con las mismas cajas. Si viene el arreglo, aunque vacío,
+   * es la lista. Si no viene, se usa la pareja inicial.
+   */
+  parejas?: ParejaCajas[];
 }
 
 /** El pedido con cajas, y el relleno aunque esta semana su pedido sea cero. */
@@ -64,8 +76,10 @@ export function entraEnPropuesta(row: { cod: string; w: number | null; m: number
 /**
  * Arma la semana en el orden del MRP: menor cobertura primero. Entra cada
  * fila con cajas y cubicaje. Un código de la lista sola viaja en furgones
- * enteros. El resto se parte cuando no cabe, y el sobrante abre el siguiente.
- * El hueco que queda en un furgón mixto se llena con `CODIGO_RELLENO`.
+ * enteros. Una pareja sube junta, con las mismas cajas, y el sobrante del
+ * que pide más se queda fuera. El resto se parte cuando no cabe, y el
+ * sobrante abre el siguiente. El hueco que queda en un furgón mixto se
+ * llena con `CODIGO_RELLENO`.
  */
 export function proponerSemana(
   rows: MrpDerived[],
@@ -74,6 +88,7 @@ export function proponerSemana(
   const solos = opts.codigosSolo !== undefined
     ? opts.codigosSolo.map((c) => c.trim()).filter(Boolean)
     : (opts.codFurgonCompleto ? [opts.codFurgonCompleto] : []);
+  const parejas = opts.parejas !== undefined ? opts.parejas : [PAREJA_INICIAL];
   const orden = rows
     .map((r, i) => ({ r, i }))
     .filter(({ r }) => (r.w ?? 0) > 0 && r.m > 0)
@@ -87,6 +102,7 @@ export function proponerSemana(
       dias: opts.dias,
       maxPorDia: opts.maxPorDia,
       codigosSolo: solos,
+      parejas,
       relleno: rellenoDe(rows.find((r) => r.cod === CODIGO_RELLENO)?.m),
     },
   );

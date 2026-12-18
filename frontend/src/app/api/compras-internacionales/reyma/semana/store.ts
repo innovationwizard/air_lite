@@ -8,9 +8,14 @@ import {
   moverLinea,
   rearmarDesde,
   rellenoDe,
+  lineasConPareja,
+  socioDe,
+  validarParejas,
   CODIGO_RELLENO,
+  PAREJA_INICIAL,
   type FurgonCorte,
   type LineaCorte,
+  type ParejaCajas,
 } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/agruparFurgones';
 import type { PlanFurgon } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/planificacion';
 import { cabeEnFurgon, DESTINO_DIRECTA, rechazoDeEnlace } from '@/app/(authenticated)/compras-internacionales/reyma-vivo/semana';
@@ -63,7 +68,8 @@ function tablaAusente(error: { code?: string; message?: string } | null): boolea
   return error.code === '42P01' || error.code === 'PGRST205'
     || (error.message ?? '').includes('reyma_semana')
     || (error.message ?? '').includes('reyma_furgon')
-    || (error.message ?? '').includes('reyma_lista_solo');
+    || (error.message ?? '').includes('reyma_lista_solo')
+    || (error.message ?? '').includes('reyma_lista_pareja');
 }
 
 interface FurgonEscritura {
@@ -176,7 +182,14 @@ async function exigirSemana(db: SupabaseClient, id: string): Promise<StoreResult
 export async function actualizarFurgon(
   db: SupabaseClient,
   furgonId: string,
-  patch: { dia?: string | null; destino?: string; cliente?: string | null; nota?: string | null; lineas?: { codigo: string; cajas: number }[] },
+  patch: {
+    dia?: string | null;
+    destino?: string;
+    cliente?: string | null;
+    nota?: string | null;
+    lineas?: { codigo: string; cajas: number }[];
+    parejas?: ParejaCajas[];
+  },
 ): Promise<StoreResult<null>> {
   const { data: f, error } = await db.from('reyma_furgon').select('id, estado, folio_fiscal, destino').eq('id', furgonId).maybeSingle();
   if (error) return fail(500, error.message);
@@ -199,7 +212,14 @@ export async function actualizarFurgon(
   if (patch.nota !== undefined) cambio.nota = patch.nota;
   let editoCajas = false;
   if (patch.lineas) {
-    for (const l of patch.lineas) {
+    const { data: actuales, error: leErr } = await db.from('reyma_furgon_linea').select('codigo').eq('furgon_id', furgonId);
+    if (leErr) return fail(500, leErr.message);
+    const presentes = new Set((actuales ?? []).map((l) => String(l.codigo)));
+    const lista = patch.parejas !== undefined ? { ok: true as const, data: patch.parejas } : await parejasEfectivas(db);
+    if (!lista.ok) return lista;
+    const igualadas = lineasConPareja(patch.lineas, presentes, lista.data);
+    if (!igualadas.ok) return fail(400, igualadas.error);
+    for (const l of igualadas.lineas) {
       const { data: prev } = await db.from('reyma_furgon_linea').select('cajas_propuestas').eq('furgon_id', furgonId).eq('codigo', l.codigo).maybeSingle();
       if (!prev) return fail(404, `El furgón no tiene ${l.codigo}`);
       if (Number(prev.cajas_propuestas) !== l.cajas) editoCajas = true;
@@ -299,23 +319,38 @@ export async function pasarFaltante(
   const abiertos = furgones.data.filter((f) => !f.folio_fiscal && (f.estado === 'enviado' || f.estado === 'editado' || f.estado === 'propuesto'));
   const ultimo = abiertos[abiertos.length - 1];
   if (!ultimo) return fail(409, 'No queda un furgón sin factura');
-  const m3Actual = ultimo.lineas.reduce((s, l) => s + Number(l.cajas) * Number(l.cubicaje), 0);
-  if (!cabeEnFurgon(m3Actual, cajas * cubicaje, Number(semana.data.capacidad_m3))) {
-    return fail(409, 'No cabe en el último furgón. Subí la capacidad o dejalas fuera.');
+  const lista = await parejasEfectivas(db);
+  if (!lista.ok) return lista;
+  const socio = socioDe(lista.data, codigo);
+  const cubSocio = socio
+    ? Number(furgones.data.flatMap((f) => f.lineas).find((l) => l.codigo === socio)?.cubicaje)
+    : 0;
+  if (socio && !(cubSocio > 0)) {
+    return fail(400, `${codigo} viaja en pareja con ${socio} y ese código no está en la semana`);
   }
-  const ya = ultimo.lineas.find((l) => l.codigo === codigo);
-  if (ya) {
-    const { error } = await db.from('reyma_furgon_linea').update({ cajas: Number(ya.cajas) + cajas }).eq('id', ya.id);
-    if (error) return fail(500, error.message);
-  } else {
-    const { error } = await db.from('reyma_furgon_linea').insert({
-      furgon_id: ultimo.id,
-      codigo,
-      cajas_propuestas: 0,
-      cajas,
-      cubicaje,
-    });
-    if (error) return fail(500, error.message);
+  const extra = cajas * cubicaje + (socio ? cajas * cubSocio : 0);
+  const m3Actual = ultimo.lineas.reduce((s, l) => s + Number(l.cajas) * Number(l.cubicaje), 0);
+  if (!cabeEnFurgon(m3Actual, extra, Number(semana.data.capacidad_m3))) {
+    return fail(409, socio
+      ? 'La pareja no cabe junta en el último furgón. Subí la capacidad o dejalas fuera.'
+      : 'No cabe en el último furgón. Subí la capacidad o dejalas fuera.');
+  }
+  const subir = socio ? [{ codigo, cajas, cubicaje }, { codigo: socio, cajas, cubicaje: cubSocio }] : [{ codigo, cajas, cubicaje }];
+  for (const item of subir) {
+    const ya = ultimo.lineas.find((l) => l.codigo === item.codigo);
+    if (ya) {
+      const { error } = await db.from('reyma_furgon_linea').update({ cajas: Number(ya.cajas) + item.cajas }).eq('id', ya.id);
+      if (error) return fail(500, error.message);
+    } else {
+      const { error } = await db.from('reyma_furgon_linea').insert({
+        furgon_id: ultimo.id,
+        codigo: item.codigo,
+        cajas_propuestas: 0,
+        cajas: item.cajas,
+        cubicaje: item.cubicaje,
+      });
+      if (error) return fail(500, error.message);
+    }
   }
   if (ultimo.estado === 'enviado' || ultimo.estado === 'propuesto') {
     await db.from('reyma_furgon').update({ estado: 'editado' }).eq('id', ultimo.id);
@@ -375,6 +410,52 @@ export async function leerSolos(
   if (!data) return { ok: true, data: { definidos: false, codigos: [] } };
   const codigos = Array.isArray(data.codigos) ? data.codigos.filter((c): c is string => typeof c === 'string' && c.trim() !== '') : [];
   return { ok: true, data: { definidos: true, codigos } };
+}
+
+export async function leerParejas(
+  db: SupabaseClient,
+): Promise<StoreResult<{ definidos: boolean; parejas: ParejaCajas[] }>> {
+  const { data, error } = await db.from('reyma_lista_pareja').select('parejas').eq('id', 1).maybeSingle();
+  if (error) {
+    if (tablaAusente(error)) return { ok: true, data: { definidos: false, parejas: [] } };
+    return fail(500, error.message);
+  }
+  if (!data) return { ok: true, data: { definidos: false, parejas: [] } };
+  const crudas = Array.isArray(data.parejas) ? data.parejas : [];
+  const parejas: ParejaCajas[] = [];
+  for (const item of crudas) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as { a?: unknown; b?: unknown };
+    if (typeof o.a === 'string' && typeof o.b === 'string') parejas.push({ a: o.a, b: o.b });
+  }
+  return { ok: true, data: { definidos: true, parejas } };
+}
+
+async function parejasEfectivas(db: SupabaseClient): Promise<StoreResult<ParejaCajas[]>> {
+  const leidas = await leerParejas(db);
+  if (!leidas.ok) return leidas;
+  if (!leidas.data.definidos) return { ok: true, data: [{ ...PAREJA_INICIAL }] };
+  return { ok: true, data: leidas.data.parejas };
+}
+
+export async function guardarParejas(
+  db: SupabaseClient,
+  parejas: ParejaCajas[],
+  autorNombre: string,
+): Promise<StoreResult<null>> {
+  const limpias = validarParejas(parejas);
+  if (!limpias.ok) return fail(400, limpias.error);
+  const { error } = await db.from('reyma_lista_pareja').upsert({
+    id: 1,
+    parejas: limpias.parejas,
+    autor: autorNombre,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) {
+    if (tablaAusente(error)) return fail(503, 'Falta la tabla de parejas. Corré la migración.');
+    return fail(500, error.message);
+  }
+  return { ok: true, data: null };
 }
 
 export async function guardarSolos(
@@ -455,13 +536,16 @@ export async function cortarEnSemana(
   numero: number,
   codigo: string,
   cajas: number,
+  parejas?: ParejaCajas[],
 ): Promise<StoreResult<null>> {
   const semana = await exigirSemana(db, semanaId);
   if (!semana.ok) return semana;
   if (semana.data.estado === 'cerrada') return fail(409, 'La semana está cerrada');
   const furgones = await leerFurgones(db, semanaId);
   if (!furgones.ok) return furgones;
-  const corte = aplicarCorte(aCorte(furgones.data), numero, codigo, cajas);
+  const lista = parejas !== undefined ? { ok: true as const, data: parejas } : await parejasEfectivas(db);
+  if (!lista.ok) return lista;
+  const corte = aplicarCorte(aCorte(furgones.data), numero, codigo, cajas, lista.data);
   if (!corte.ok) return fail(400, corte.error);
   for (const nuevo of corte.furgones) {
     const anterior = furgones.data.find((f) => f.numero === nuevo.numero);
@@ -481,13 +565,16 @@ export async function moverEnSemana(
   desde: number,
   codigo: string,
   hacia: number | null,
+  parejas?: ParejaCajas[],
 ): Promise<StoreResult<null>> {
   const semana = await exigirSemana(db, semanaId);
   if (!semana.ok) return semana;
   if (semana.data.estado === 'cerrada') return fail(409, 'La semana está cerrada');
   const furgones = await leerFurgones(db, semanaId);
   if (!furgones.ok) return furgones;
-  const movido = moverLinea(aCorte(furgones.data), desde, codigo, hacia);
+  const lista = parejas !== undefined ? { ok: true as const, data: parejas } : await parejasEfectivas(db);
+  if (!lista.ok) return lista;
+  const movido = moverLinea(aCorte(furgones.data), desde, codigo, hacia, lista.data);
   if (!movido.ok) return fail(400, movido.error);
   for (const nuevo of movido.furgones) {
     const anterior = furgones.data.find((f) => f.numero === nuevo.numero);
@@ -509,6 +596,7 @@ export async function rearmarEnSemana(
     desde: number;
     orden: { codigo: string; cajas: number; cubicaje: number }[];
     codigosSolo: string[];
+    parejas?: ParejaCajas[];
   },
 ): Promise<StoreResult<{ avisos: string[]; sugerido: number }>> {
   const semana = await exigirSemana(db, input.semanaId);
@@ -519,11 +607,14 @@ export async function rearmarEnSemana(
   const cola = furgones.data.filter((f) => f.numero >= input.desde);
   if (cola.some((f) => f.folio_fiscal)) return fail(409, 'Hay un furgón con factura de aquí en adelante');
   const congelados = aCorte(furgones.data.filter((f) => f.numero < input.desde));
+  const lista = input.parejas !== undefined ? { ok: true as const, data: input.parejas } : await parejasEfectivas(db);
+  if (!lista.ok) return lista;
   const packed = rearmarDesde(input.orden, congelados, {
     capacidadM3: Number(semana.data.capacidad_m3),
     dias: semana.data.dias,
     maxPorDia: semana.data.max_por_dia,
     codigosSolo: input.codigosSolo,
+    parejas: lista.data,
     relleno: rellenoDe(input.orden.find((l) => l.codigo === CODIGO_RELLENO)?.cubicaje),
   });
   const escritos: FurgonEscritura[] = packed.furgones.map((f) => ({
